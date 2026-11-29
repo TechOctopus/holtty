@@ -174,10 +174,14 @@ fn summary(s: &Snapshot) -> String {
     use std::fmt::Write;
     let mut out = String::new();
     let opt = |v: Option<f32>, unit: &str| v.map_or("—".into(), |v| format!("{v:.0}{unit}"));
+    let cores = match s.cpu.core_split {
+        Some((p, e)) => format!("{p}P + {e}E cores"),
+        None => format!("{} threads", s.cpu.threads),
+    };
     let _ = writeln!(
         out,
-        "CPU          {:.0}%  {} · {} threads · {} MHz",
-        s.cpu.usage, s.cpu.model, s.cpu.threads, s.cpu.mhz
+        "CPU          {:.0}%  {} · {cores} · {} MHz",
+        s.cpu.usage, s.cpu.model, s.cpu.mhz
     );
     if let Some([a, b, c]) = s.cpu.load {
         let _ = writeln!(out, "Load         {a:.2} {b:.2} {c:.2}");

@@ -339,15 +339,16 @@ fn chips(buf: &mut Buffer, area: Rect, y: u16, chips: &[Chip], columns: usize) {
         };
         buf.set_style(r, Style::new().bg(draw::color(theme::CHIP)));
         let chip = |s: Style| s.bg(draw::color(theme::CHIP));
+        let vw = c.value.chars().count() as u16;
+        // The value wins; the label keeps a space before it.
         draw::text(
             buf,
             r.x + 1,
             y,
-            r.width.saturating_sub(2),
+            r.width.saturating_sub(vw + 3),
             &c.label,
             chip(muted()),
         );
-        let vw = c.value.chars().count() as u16;
         if vw + 2 < r.width {
             let color = if c.hot { theme::HOT } else { theme::FG };
             draw::text(

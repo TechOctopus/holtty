@@ -6,6 +6,7 @@
 //! prefixes is used and readings outside a plausible range (sensors of parked cores, failed reads) are dropped.
 
 use std::ffi::{c_char, c_void};
+use std::time::{Duration, Instant};
 
 use super::Chip;
 
@@ -98,10 +99,15 @@ const SP78: u32 = code(b"sp78");
 /// The plausible range for a die temperature; anything else is a parked sensor or a bad read.
 const PLAUSIBLE: std::ops::RangeInclusive<f32> = 15.0..=125.0;
 
+/// How long the last reading stands in while every sensor of a kind reads as parked.
+const HOLD: Duration = Duration::from_secs(15);
+
 pub struct Smc {
     connection: MachPort,
     cpu: Vec<(u32, KeyInfo)>,
     gpu: Vec<(u32, KeyInfo)>,
+    /// The last plausible CPU and GPU readings and when they were taken.
+    held: [Option<(f32, Instant)>; 2],
 }
 
 impl Smc {
@@ -124,6 +130,7 @@ impl Smc {
             connection,
             cpu: Vec::new(),
             gpu: Vec::new(),
+            held: [None; 2],
         };
         let count = smc
             .info(code(b"#KEY"))
@@ -150,7 +157,37 @@ impl Smc {
     }
 
     /// The hottest plausible CPU and GPU readings.
-    pub fn read_chip(&self) -> Chip {
+    ///
+    /// When every cluster of the CPU is power-gated at once (idle, for a second or two), all its keys read a
+    /// fixed placeholder (0, 4.6, 6.7, 8.4 °C…). The last reading then stands in for up to [`HOLD`]; with
+    /// none yet (the first sample), a few quick retries usually catch a cluster awake.
+    pub fn read_chip(&mut self) -> Chip {
+        let mut chip = self.read_now();
+        for _ in 0..4 {
+            if chip.cpu.is_some() || self.held[0].is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            chip.cpu = self.read_now().cpu;
+        }
+        let now = Instant::now();
+        for (value, held) in [&mut chip.cpu, &mut chip.gpu]
+            .into_iter()
+            .zip(&mut self.held)
+        {
+            match *value {
+                Some(t) => *held = Some((t, now)),
+                None => {
+                    *value = held
+                        .filter(|(_, at)| now.duration_since(*at) <= HOLD)
+                        .map(|(t, _)| t)
+                }
+            }
+        }
+        chip
+    }
+
+    fn read_now(&self) -> Chip {
         let hottest = |keys: &[(u32, KeyInfo)]| {
             keys.iter()
                 .filter_map(|&(key, info)| self.celsius(key, info))
