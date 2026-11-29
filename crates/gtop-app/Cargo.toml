@@ -1,0 +1,17 @@
+[package]
+name = "gtop-app"
+description = "gtop desktop app (GPUI)"
+license = "MIT"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "gtop-app"
+path = "src/main.rs"
+
+[dependencies]
+gtop-core.workspace = true
+gpui = "0.2.2"
+env_logger = "0.11"

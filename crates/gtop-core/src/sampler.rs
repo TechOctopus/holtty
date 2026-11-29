@@ -1,0 +1,480 @@
+//! Reads the machine. Works the same on macOS, Linux and Windows; what a platform cannot report is `None`
+//! (or empty), never a guess.
+
+use std::path::Path;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde::Serialize;
+use sysinfo::{
+    Components, CpuRefreshKind, DiskRefreshKind, Disks, Gpus, MemoryRefreshKind, Networks,
+    RefreshKind, System,
+};
+
+use crate::format;
+use crate::matrix::Segment;
+use crate::platform;
+use crate::ramp::category;
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Snapshot {
+    /// Unix time in milliseconds.
+    pub at_ms: u64,
+    pub host: Host,
+    pub cpu: Cpu,
+    pub memory: Memory,
+    /// The main GPU (discrete if there is one).
+    pub gpu: Option<Gpu>,
+    /// Other GPUs, usually integrated graphics.
+    pub other_gpus: Vec<Gpu>,
+    pub temperature: Temperature,
+    pub disk: Option<Disk>,
+    pub network: Network,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Host {
+    pub name: Option<String>,
+    pub os: Option<String>,
+    pub uptime_secs: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Cpu {
+    /// Short model name, e.g. "Intel Core i7-7700HQ" or "Apple M3 Pro".
+    pub model: String,
+    /// Logical CPUs.
+    pub threads: usize,
+    pub physical_cores: Option<usize>,
+    /// Average current frequency.
+    pub mhz: u64,
+    /// Total usage, 0–100.
+    pub usage: f32,
+    pub per_core: Vec<f32>,
+    /// 1, 5 and 15 minute load average (not on Windows).
+    pub load: Option<[f64; 3]>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Memory {
+    pub total: u64,
+    /// Total minus available.
+    pub used: u64,
+    pub available: u64,
+    pub free: u64,
+    /// Page cache that the system gives back when apps need it.
+    pub cached: Option<u64>,
+    pub swap_total: u64,
+    pub swap_used: u64,
+    /// What the used memory holds, where the platform can tell.
+    pub parts: Vec<MemoryPart>,
+}
+
+impl Memory {
+    pub fn used_percent(&self) -> f32 {
+        format::percent(self.used as f64, self.total as f64).unwrap_or(0.0) as f32
+    }
+
+    /// The used memory as blocks for a dot-matrix fill.
+    pub fn segments(&self) -> Vec<Segment> {
+        self.parts
+            .iter()
+            .map(|p| Segment {
+                name: p.name.to_string(),
+                size: p.bytes as f64,
+                color: p.kind.color(),
+            })
+            .collect()
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct MemoryPart {
+    pub kind: PartKind,
+    pub name: &'static str,
+    pub bytes: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PartKind {
+    Apps,
+    Compressed,
+    Files,
+    Kernel,
+}
+
+impl PartKind {
+    pub fn color(self) -> crate::ramp::Rgb {
+        match self {
+            PartKind::Apps => category::APPS,
+            PartKind::Compressed => category::COMPRESSED,
+            PartKind::Files => category::FILES,
+            PartKind::Kernel => category::KERNEL,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Gpu {
+    pub name: String,
+    pub vendor: Option<String>,
+    /// 0–100; `None` when the platform does not report it.
+    pub usage: Option<f32>,
+    pub vram_used: Option<u64>,
+    pub vram_total: Option<u64>,
+    pub temperature: Option<f32>,
+    /// A runtime-suspended discrete GPU (Linux laptops): reported idle instead of being woken by a query.
+    pub sleeping: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Temperature {
+    /// The hottest sensor, °C.
+    pub hottest: Option<f32>,
+    pub hottest_label: Option<String>,
+    /// Per logical CPU, where the platform maps core sensors to CPUs (Intel on Linux).
+    pub per_cpu: Vec<Option<f32>>,
+    /// The hottest sensors otherwise, hottest first.
+    pub sensors: Vec<Sensor>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Sensor {
+    pub label: String,
+    pub celsius: f32,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Disk {
+    pub mount: String,
+    pub total: u64,
+    pub used: u64,
+    pub available: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Network {
+    /// The busiest physical interface, as a label.
+    pub interface: Option<String>,
+    /// Bytes per second over physical interfaces (tunnels, bridges and VMs are left out so traffic is not
+    /// counted twice).
+    pub rx_rate: f64,
+    pub tx_rate: f64,
+    /// Since boot.
+    pub rx_total: u64,
+    pub tx_total: u64,
+}
+
+pub struct Sampler {
+    sys: System,
+    networks: Option<Networks>,
+    disks: Option<Disks>,
+    components: Option<Components>,
+    gpus: Option<Gpus>,
+    #[cfg(all(feature = "nvidia", any(target_os = "linux", target_os = "windows")))]
+    /// Loaded on first use; `Some(None)` once loading failed, so it is not retried every second.
+    nvml: Option<Option<nvml_wrapper::Nvml>>,
+    last: Option<Instant>,
+    count: u64,
+}
+
+impl Sampler {
+    pub fn new() -> Result<Self, sysinfo::Error> {
+        let sys = System::new_with_specifics(
+            RefreshKind::nothing()
+                .with_cpu(CpuRefreshKind::nothing().with_usage().with_frequency())
+                .with_memory(MemoryRefreshKind::everything()),
+        )?;
+        let mut sampler = Sampler {
+            sys,
+            networks: Networks::new_with_refreshed_list().ok(),
+            disks: Disks::new_with_refreshed_list_specifics(
+                DiskRefreshKind::nothing().with_storage(),
+            )
+            .ok(),
+            components: Components::new_with_refreshed_list().ok(),
+            // Listed on the first sample, so a sleeping GPU is not woken here.
+            gpus: Gpus::new().ok(),
+            #[cfg(all(feature = "nvidia", any(target_os = "linux", target_os = "windows")))]
+            nvml: None,
+            last: Some(Instant::now()),
+            count: 0,
+        };
+        sampler.sys.refresh_cpu_usage();
+        Ok(sampler)
+    }
+
+    /// CPU usage is a difference between two readings; call this once before the first [`Self::sample`]
+    /// when there is no time to wait for the next tick (one-shot output).
+    pub fn warm_up(&mut self) {
+        std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL.max(Duration::from_millis(250)));
+    }
+
+    pub fn sample(&mut self) -> Snapshot {
+        let now = Instant::now();
+        let elapsed = self
+            .last
+            .map_or(1.0, |l| now.duration_since(l).as_secs_f64())
+            .max(0.05);
+        self.last = Some(now);
+        self.count += 1;
+
+        self.sys
+            .refresh_cpu_specifics(CpuRefreshKind::nothing().with_usage().with_frequency());
+        self.sys.refresh_memory();
+
+        let cpu = self.cpu();
+        let memory = self.memory();
+        let (gpu, other_gpus) = self.gpus();
+        let temperature = self.temperature(cpu.threads);
+        let disk = self.disk();
+        let network = self.network(elapsed);
+
+        Snapshot {
+            at_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64),
+            host: Host {
+                name: System::host_name().ok(),
+                os: System::long_os_version().ok(),
+                uptime_secs: System::uptime().unwrap_or(0),
+            },
+            cpu,
+            memory,
+            gpu,
+            other_gpus,
+            temperature,
+            disk,
+            network,
+        }
+    }
+
+    fn cpu(&self) -> Cpu {
+        let cpus = self.sys.cpus();
+        let mhz = if cpus.is_empty() {
+            0
+        } else {
+            cpus.iter().map(|c| c.frequency()).sum::<u64>() / cpus.len() as u64
+        };
+        Cpu {
+            model: cpus
+                .first()
+                .map(|c| format::cpu_model(c.brand()))
+                .unwrap_or_default(),
+            threads: cpus.len(),
+            physical_cores: System::physical_core_count().ok(),
+            mhz,
+            usage: self.sys.global_cpu_usage(),
+            per_core: cpus.iter().map(|c| c.usage()).collect(),
+            load: if cfg!(windows) {
+                None
+            } else {
+                System::load_average()
+                    .ok()
+                    .map(|l| [l.one, l.five, l.fifteen])
+            },
+        }
+    }
+
+    fn memory(&self) -> Memory {
+        let total = self.sys.total_memory();
+        let available = self.sys.available_memory().min(total);
+        let used = total - available;
+        let platform::MemoryExtra { cached, parts } = platform::memory_extra(used);
+        Memory {
+            total,
+            used,
+            available,
+            free: self.sys.free_memory(),
+            cached,
+            swap_total: self.sys.total_swap(),
+            swap_used: self.sys.used_swap(),
+            parts,
+        }
+    }
+
+    fn gpus(&mut self) -> (Option<Gpu>, Vec<Gpu>) {
+        let Some(gpus) = self.gpus.as_mut() else {
+            return (None, Vec::new());
+        };
+        // Querying a runtime-suspended NVIDIA GPU wakes it (and drains a laptop battery); report it asleep.
+        if platform::nvidia_sleeping() {
+            return (
+                Some(Gpu {
+                    name: "NVIDIA GPU".into(),
+                    vendor: Some("NVIDIA".into()),
+                    usage: Some(0.0),
+                    vram_used: None,
+                    vram_total: None,
+                    temperature: None,
+                    sleeping: true,
+                }),
+                Vec::new(),
+            );
+        }
+        gpus.refresh(true);
+        let mut list: Vec<Gpu> = gpus
+            .iter()
+            .map(|g| Gpu {
+                name: short_gpu_name(g.model().unwrap_or("GPU"), g.vendor()),
+                vendor: g.vendor().map(str::to_owned),
+                usage: g.usage(),
+                vram_used: g.used_memory(),
+                vram_total: g.total_memory(),
+                temperature: None,
+                sleeping: false,
+            })
+            .collect();
+        // Discrete first: the one with its own memory, else the first.
+        list.sort_by_key(|g| std::cmp::Reverse(g.vram_total.unwrap_or(0)));
+        #[cfg(all(feature = "nvidia", any(target_os = "linux", target_os = "windows")))]
+        if let Some(main) = list
+            .first_mut()
+            .filter(|g| g.vendor.as_deref().is_some_and(|v| v.contains("NVIDIA")))
+            && let Some(nvml) = self
+                .nvml
+                .get_or_insert_with(|| nvml_wrapper::Nvml::init().ok())
+        {
+            use nvml_wrapper::enum_wrappers::device::TemperatureSensor;
+            main.temperature = nvml
+                .device_by_index(0)
+                .and_then(|d| d.temperature(TemperatureSensor::Gpu))
+                .ok()
+                .map(|t| t as f32);
+        }
+        let mut list = list.into_iter();
+        let main = list.next();
+        (main, list.collect())
+    }
+
+    fn temperature(&mut self, threads: usize) -> Temperature {
+        let mut sensors: Vec<Sensor> = Vec::new();
+        if let Some(components) = self.components.as_mut() {
+            // New sensors rarely appear; relist once a minute-ish.
+            components.refresh(self.count.is_multiple_of(60));
+            for c in components.iter() {
+                if let Some(t) = c.temperature().filter(|t| *t > 0.0 && *t < 130.0) {
+                    sensors.push(Sensor {
+                        label: c.label().to_string(),
+                        celsius: t,
+                    });
+                }
+            }
+        }
+        sensors.sort_by(|a, b| b.celsius.total_cmp(&a.celsius));
+        sensors.dedup_by(|a, b| a.label == b.label);
+        let hottest = sensors.first().map(|s| s.celsius);
+        let hottest_label = sensors.first().map(|s| s.label.clone());
+        let per_cpu = platform::per_cpu_temperatures(threads);
+        sensors.truncate(8);
+        Temperature {
+            hottest,
+            hottest_label,
+            per_cpu,
+            sensors,
+        }
+    }
+
+    fn disk(&mut self) -> Option<Disk> {
+        let disks = self.disks.as_mut()?;
+        // The list (mounts) every 30 samples; the space on every sample.
+        disks.refresh_specifics(
+            self.count.is_multiple_of(30),
+            DiskRefreshKind::nothing().with_storage(),
+        );
+        let home = std::env::home_dir().unwrap_or_else(|| Path::new("/").to_path_buf());
+        // The volume holding the user's files: on macOS the Data volume, on Windows the system drive.
+        let disk = disks
+            .iter()
+            .filter(|d| d.total_space() > 0 && home.starts_with(d.mount_point()))
+            .max_by_key(|d| d.mount_point().as_os_str().len())
+            .or_else(|| disks.iter().max_by_key(|d| d.total_space()))?;
+        let total = disk.total_space();
+        let available = disk.available_space().min(total);
+        Some(Disk {
+            mount: disk.mount_point().display().to_string(),
+            total,
+            used: total - available,
+            available,
+        })
+    }
+
+    fn network(&mut self, elapsed: f64) -> Network {
+        let Some(networks) = self.networks.as_mut() else {
+            return Network::default();
+        };
+        networks.refresh(self.count.is_multiple_of(30));
+        let mut out = Network::default();
+        let mut busiest = (0u64, None);
+        for (name, data) in networks.iter() {
+            let name = name.to_string_lossy();
+            if !platform::is_physical_interface(&name, data) {
+                continue;
+            }
+            out.rx_rate += data.received() as f64 / elapsed;
+            out.tx_rate += data.transmitted() as f64 / elapsed;
+            out.rx_total += data.total_received();
+            out.tx_total += data.total_transmitted();
+            let traffic = data.total_received() + data.total_transmitted();
+            if traffic >= busiest.0 {
+                busiest = (traffic, Some(name.into_owned()));
+            }
+        }
+        out.interface = busiest.1;
+        out
+    }
+}
+
+/// "NVIDIA Corporation GP107M [GeForce GTX 1050 Mobile]" → "GeForce GTX 1050 Mobile".
+fn short_gpu_name(model: &str, vendor: Option<&str>) -> String {
+    let inner = match (model.find('['), model.rfind(']')) {
+        (Some(a), Some(b)) if b > a => &model[a + 1..b],
+        _ => model,
+    };
+    let mut name = inner.trim().to_string();
+    if let Some(v) = vendor {
+        let first = v.split_whitespace().next().unwrap_or(v);
+        if let Some(rest) = name.strip_prefix(first) {
+            name = rest.trim().to_string();
+        }
+    }
+    if name.is_empty() {
+        model.to_string()
+    } else {
+        name
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortens_gpu_names() {
+        assert_eq!(
+            short_gpu_name(
+                "GP107M [GeForce GTX 1050 Mobile]",
+                Some("NVIDIA Corporation")
+            ),
+            "GeForce GTX 1050 Mobile"
+        );
+        assert_eq!(short_gpu_name("Apple M3 Pro", Some("Apple")), "M3 Pro");
+        assert_eq!(
+            short_gpu_name("NVIDIA GeForce RTX 4070", Some("NVIDIA")),
+            "GeForce RTX 4070"
+        );
+    }
+
+    #[test]
+    fn samples_this_machine() {
+        let mut s = Sampler::new().expect("sampler");
+        s.warm_up();
+        let snap = s.sample();
+        assert!(snap.cpu.threads > 0);
+        assert_eq!(snap.cpu.per_core.len(), snap.cpu.threads);
+        assert!(snap.memory.total > 0 && snap.memory.used <= snap.memory.total);
+        assert!((0.0..=100.0).contains(&snap.cpu.usage));
+        let json = serde_json::to_string(&snap).unwrap();
+        assert!(json.contains("\"cpu\""));
+    }
+}

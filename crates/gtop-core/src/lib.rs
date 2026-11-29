@@ -1,0 +1,15 @@
+//! Shared core of gtop: one cross-platform [`Sampler`] that reads CPU, memory, GPU, temperature,
+//! storage and network, a [`History`] of recent samples, and the dot-matrix layout and color ramps
+//! that the terminal UI and the desktop app both draw.
+
+pub mod format;
+pub mod history;
+pub mod matrix;
+pub mod ramp;
+pub mod sampler;
+pub mod view;
+
+mod platform;
+
+pub use history::{History, Point, bucket};
+pub use sampler::{Sampler, Snapshot};
