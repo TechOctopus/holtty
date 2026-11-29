@@ -116,8 +116,9 @@ pub fn cards(s: &Snapshot, history: &History) -> Cards {
 fn cpu(s: &Snapshot) -> Cpu {
     let c = &s.cpu;
     let mut meta = vec![c.model.clone()];
-    meta.push(match c.physical_cores {
-        Some(p) if p != c.threads => format!("{p} cores · {} threads", c.threads),
+    meta.push(match (c.core_split, c.physical_cores) {
+        (Some((p, e)), _) => format!("{p}P + {e}E cores"),
+        (None, Some(p)) if p != c.threads => format!("{p} cores · {} threads", c.threads),
         _ => format!("{} cores", c.threads),
     });
     if c.mhz > 0 {
@@ -223,6 +224,9 @@ fn gpu(s: &Snapshot) -> Gpu {
         }),
         _ => None,
     };
+    if vram.is_none() && g.vendor.as_deref().is_some_and(|v| v.contains("Apple")) {
+        rows.push(("Memory".into(), "Shared with the CPU".into()));
+    }
     if g.sleeping {
         rows.push(("State".into(), "Sleeping".into()));
     }
@@ -275,10 +279,9 @@ fn temperature(s: &Snapshot) -> Temperature {
         ("Sensors", chips, 2)
     };
     Temperature {
-        meta: t
-            .hottest_label
-            .as_deref()
-            .map_or("No sensors".into(), |_| "Hottest sensor".into()),
+        meta: t.hottest_label.as_deref().map_or("No sensors".into(), |l| {
+            format!("Hottest: {}", sensor_label(l))
+        }),
         value: t.hottest.map_or("—".into(), |v| format!("{v:.0}")),
         chips_title: chips_title.into(),
         chips,

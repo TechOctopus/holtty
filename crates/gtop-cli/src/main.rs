@@ -206,12 +206,14 @@ fn summary(s: &Snapshot) -> String {
                 ),
                 _ => String::new(),
             };
+            let temp = g
+                .temperature
+                .map_or(String::new(), |t| format!(" · {t:.0}°C"));
             let _ = writeln!(
                 out,
-                "GPU          {} {}{vram} · {}",
+                "GPU          {} {}{vram}{temp}",
                 opt(g.usage, "%"),
-                g.name,
-                opt(g.temperature, "°C")
+                g.name
             );
         }
         None => {

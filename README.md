@@ -46,7 +46,23 @@ sudo apt install build-essential clang libxkbcommon-dev libxkbcommon-x11-dev lib
   libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev libssl-dev libzstd-dev
 ```
 
-On macOS you need Xcode (for the Metal shader compiler). On Windows you need the MSVC toolchain.
+On macOS you need Xcode and its Metal Toolchain, which recent Xcode versions download separately:
+
+```bash
+xcodebuild -downloadComponent MetalToolchain
+```
+
+If Homebrew's `llvm` comes first on your `PATH`, gpui's build script cannot find the macOS SDK
+(`'dispatch/dispatch.h' file not found`). Point it at the SDK:
+
+```bash
+SDKROOT=$(xcrun --show-sdk-path) cargo run -p gtop-app --release
+```
+
+To build without the Metal Toolchain, add `--features gpui/runtime_shaders`. The shaders are then compiled when
+the app starts.
+
+On Windows you need the MSVC toolchain.
 
 ## What each platform reports
 
@@ -55,14 +71,14 @@ the rest. Anything a platform cannot report is shown as "—" and never guessed.
 
 | Reading | macOS | Linux | Windows |
 | --- | --- | --- | --- |
-| CPU total, per core, model, GHz | ✓ | ✓ | ✓ |
+| CPU total, per core, model, GHz | ✓ (+ P/E core split) | ✓ | ✓ |
 | Load average | ✓ | ✓ | — (Windows has none) |
 | Memory used / available / free / swap | ✓ | ✓ | ✓ |
 | Cached | file-backed + purgeable | `Cached + SReclaimable` | system file cache |
 | Memory fill split by kind | App, Wired, Compressed | Apps, Files in RAM, Kernel | plain ramp |
 | GPU load, VRAM | Apple GPU load (shared memory, no VRAM) | NVIDIA (NVML), AMD | D3DKMT counters |
-| GPU temperature | — | NVIDIA | NVIDIA |
-| Hottest sensor | ✓ (SMC/HID) | ✓ (hwmon) | often needs admin (WMI) |
+| GPU temperature | ✓ (SMC) | NVIDIA | NVIDIA |
+| Hottest sensor | CPU die (SMC) | ✓ (hwmon) | often needs admin (WMI) |
 | Per-CPU temperature | — (sensor list instead) | Intel coretemp | — (sensor list instead) |
 | Storage | Data volume | volume holding `$HOME` | system drive |
 | Network | `en*` adapters | adapters backed by a device | adapters with a hardware address, filters/VPNs/Hyper-V excluded |

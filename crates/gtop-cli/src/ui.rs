@@ -49,8 +49,8 @@ pub fn draw(f: &mut Frame, snap: Option<&Snapshot>, history: &History, time: f32
     });
 
     // Wide: CPU, Memory, GPU, Temperature over Storage and a three-wide Network (as in the app).
-    // Medium: two columns. Narrow: one column, the graphs get what is left.
-    if area.width >= 150 && area.height >= 34 {
+    // Then three columns, two columns, and one column where the graphs get what is left.
+    if area.width >= 140 && area.height >= 30 {
         let [top, bottom] =
             Layout::vertical([Constraint::Percentage(58), Constraint::Percentage(42)]).areas(area);
         let [a, b, c, d] = Layout::horizontal([Constraint::Ratio(1, 4); 4]).areas(top);
@@ -62,7 +62,18 @@ pub fn draw(f: &mut Frame, snap: Option<&Snapshot>, history: &History, time: f32
         temperature(buf, d, &cards, &ctx);
         storage(buf, e, &cards, &ctx);
         network(buf, n, &cards, &ctx, true);
-    } else if area.width >= 80 && area.height >= 42 {
+    } else if area.width >= 100 && area.height >= 28 {
+        let [top, bottom] = Layout::vertical([Constraint::Ratio(1, 2); 2]).areas(area);
+        let three = |r: Rect| Layout::horizontal([Constraint::Ratio(1, 3); 3]).areas::<3>(r);
+        let [a, b, c] = three(top);
+        let [d, e, n] = three(bottom);
+        cpu(buf, a, &cards, &ctx);
+        memory(buf, b, &cards, &ctx);
+        gpu(buf, c, &cards, &ctx);
+        temperature(buf, d, &cards, &ctx);
+        storage(buf, e, &cards, &ctx);
+        network(buf, n, &cards, &ctx, false);
+    } else if area.width >= 70 && area.height >= 42 {
         let rows = Layout::vertical([Constraint::Ratio(1, 3); 3]).split(area);
         let pair = |r: Rect| Layout::horizontal([Constraint::Ratio(1, 2); 2]).areas::<2>(r);
         let [a, b] = pair(rows[0]);
@@ -189,13 +200,18 @@ fn fill(
 }
 
 fn meters(buf: &mut Buffer, area: Rect, y: u16, rows: &[Meter]) -> u16 {
-    let label_w = 11.min(area.width / 3);
+    let label_w = (rows
+        .iter()
+        .map(|m| m.label.chars().count() as u16 + 1)
+        .max()
+        .unwrap_or(0))
+    .min(area.width / 3);
     let value_w = rows
         .iter()
         .map(|m| m.value.chars().count() as u16)
         .max()
         .unwrap_or(0)
-        .min(area.width / 2);
+        .min(area.width.saturating_sub(label_w + 3));
     for (i, m) in rows.iter().enumerate() {
         let y = y + i as u16;
         if y >= area.bottom() {
@@ -349,7 +365,12 @@ fn chips(buf: &mut Buffer, area: Rect, y: u16, chips: &[Chip], columns: usize) {
 fn temperature(buf: &mut Buffer, area: Rect, cards: &Cards, ctx: &Ctx) {
     let t = &cards.temperature;
     let inner = card(buf, area, "Temperature", &t.meta);
-    let chip_rows = t.chips.len().div_ceil(t.chip_columns) as u16;
+    // A chip needs about 10 cells ("C0  65°"); halve the columns on narrow cards so rows stay even.
+    let mut columns = t.chip_columns;
+    while columns > 1 && inner.width < columns as u16 * 10 {
+        columns /= 2;
+    }
+    let chip_rows = t.chips.len().div_ceil(columns) as u16;
     let (vy, g, cy, rest) = sections(inner, chip_rows + 1);
     draw::value(buf, inner, vy, &t.value, "°C");
     graph(
@@ -362,7 +383,7 @@ fn temperature(buf: &mut Buffer, area: Rect, cards: &Cards, ctx: &Ctx) {
     draw::caption(buf, inner, cy, "10 min · 0–100 °C", "", "now", muted());
     if !t.chips.is_empty() {
         draw::text(buf, rest.x, rest.y, rest.width, &t.chips_title, muted());
-        chips(buf, rest, rest.y + 1, &t.chips, t.chip_columns);
+        chips(buf, rest, rest.y + 1, &t.chips, columns);
     }
 }
 
@@ -419,7 +440,12 @@ fn network(buf: &mut Buffer, area: Rect, cards: &Cards, ctx: &Ctx, side_by_side:
             draw::kv(buf, col, col.y + 3, "Peak", &d.peak, fg(theme::FG));
         }
         if col.height > 4 {
-            draw::kv(buf, col, col.y + 4, "Since boot", &d.total, fg(theme::FG));
+            let label = if col.width >= 24 {
+                "Since boot"
+            } else {
+                "Total"
+            };
+            draw::kv(buf, col, col.y + 4, label, &d.total, fg(theme::FG));
         }
     }
     let g = Rect {

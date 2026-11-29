@@ -66,3 +66,28 @@ pub fn nvidia_sleeping() -> bool {
 pub fn is_physical_interface(name: &str, _data: &sysinfo::NetworkData) -> bool {
     name.starts_with("en")
 }
+
+fn sysctl_u32(name: &std::ffi::CStr) -> Option<u32> {
+    let mut value: u32 = 0;
+    let mut size = std::mem::size_of::<u32>();
+    let status = unsafe {
+        libc::sysctlbyname(
+            name.as_ptr(),
+            (&mut value as *mut u32).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (status == 0).then_some(value)
+}
+
+/// Performance and efficiency core counts on Apple Silicon (`None` on Intel Macs, which have one kind).
+pub fn core_split() -> Option<(usize, usize)> {
+    if sysctl_u32(c"hw.nperflevels")? < 2 {
+        return None;
+    }
+    let performance = sysctl_u32(c"hw.perflevel0.physicalcpu")? as usize;
+    let efficiency = sysctl_u32(c"hw.perflevel1.physicalcpu")? as usize;
+    Some((performance, efficiency))
+}

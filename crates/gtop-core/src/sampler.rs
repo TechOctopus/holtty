@@ -45,6 +45,8 @@ pub struct Cpu {
     /// Logical CPUs.
     pub threads: usize,
     pub physical_cores: Option<usize>,
+    /// Performance and efficiency cores, where the system reports the split (Apple Silicon).
+    pub core_split: Option<(usize, usize)>,
     /// Average current frequency.
     pub mhz: u64,
     /// Total usage, 0–100.
@@ -171,6 +173,7 @@ pub struct Sampler {
     disks: Option<Disks>,
     components: Option<Components>,
     gpus: Option<Gpus>,
+    thermal: platform::Thermal,
     #[cfg(all(feature = "nvidia", any(target_os = "linux", target_os = "windows")))]
     /// Loaded on first use; `Some(None)` once loading failed, so it is not retried every second.
     nvml: Option<Option<nvml_wrapper::Nvml>>,
@@ -195,6 +198,7 @@ impl Sampler {
             components: Components::new_with_refreshed_list().ok(),
             // Listed on the first sample, so a sleeping GPU is not woken here.
             gpus: Gpus::new().ok(),
+            thermal: platform::Thermal::new(),
             #[cfg(all(feature = "nvidia", any(target_os = "linux", target_os = "windows")))]
             nvml: None,
             last: Some(Instant::now()),
@@ -225,8 +229,14 @@ impl Sampler {
 
         let cpu = self.cpu();
         let memory = self.memory();
-        let (gpu, other_gpus) = self.gpus();
-        let temperature = self.temperature(cpu.threads);
+        let chip = self.thermal.read();
+        let (mut gpu, other_gpus) = self.gpus();
+        if let Some(g) = gpu.as_mut()
+            && g.temperature.is_none()
+        {
+            g.temperature = chip.gpu;
+        }
+        let temperature = self.temperature(cpu.threads, chip);
         let disk = self.disk();
         let network = self.network(elapsed);
 
@@ -263,6 +273,7 @@ impl Sampler {
                 .unwrap_or_default(),
             threads: cpus.len(),
             physical_cores: System::physical_core_count().ok(),
+            core_split: platform::core_split(),
             mhz,
             usage: self.sys.global_cpu_usage(),
             per_core: cpus.iter().map(|c| c.usage()).collect(),
@@ -347,12 +358,24 @@ impl Sampler {
         (main, list.collect())
     }
 
-    fn temperature(&mut self, threads: usize) -> Temperature {
-        let mut sensors: Vec<Sensor> = Vec::new();
+    fn temperature(&mut self, threads: usize, chip: platform::Chip) -> Temperature {
+        let mut sensors: Vec<Sensor> = [("CPU", chip.cpu), ("GPU", chip.gpu)]
+            .into_iter()
+            .filter_map(|(label, t)| {
+                t.map(|celsius| Sensor {
+                    label: label.into(),
+                    celsius,
+                })
+            })
+            .collect();
         if let Some(components) = self.components.as_mut() {
             // New sensors rarely appear; relist once a minute-ish.
             components.refresh(self.count.is_multiple_of(60));
             for c in components.iter() {
+                // Apple Silicon's "PMU tcal" is a calibration constant (51.85 °C), not a temperature.
+                if c.label().ends_with("tcal") {
+                    continue;
+                }
                 if let Some(t) = c.temperature().filter(|t| *t > 0.0 && *t < 130.0) {
                     sensors.push(Sensor {
                         label: c.label().to_string(),

@@ -7,6 +7,39 @@ pub struct MemoryExtra {
     pub parts: Vec<MemoryPart>,
 }
 
+/// CPU and GPU temperatures from a source sysinfo does not read (the SMC on Macs).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Chip {
+    pub cpu: Option<f32>,
+    pub gpu: Option<f32>,
+}
+
+#[cfg(target_os = "macos")]
+mod smc;
+
+/// Opens the sensor source on first use and keeps it open.
+pub struct Thermal {
+    #[cfg(target_os = "macos")]
+    smc: Option<Option<smc::Smc>>,
+}
+
+impl Thermal {
+    pub fn new() -> Self {
+        Thermal {
+            #[cfg(target_os = "macos")]
+            smc: None,
+        }
+    }
+
+    pub fn read(&mut self) -> Chip {
+        #[cfg(target_os = "macos")]
+        if let Some(smc) = self.smc.get_or_insert_with(smc::Smc::open) {
+            return smc.read_chip();
+        }
+        Chip::default()
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
@@ -36,6 +69,9 @@ mod other {
     }
     pub fn nvidia_sleeping() -> bool {
         false
+    }
+    pub fn core_split() -> Option<(usize, usize)> {
+        None
     }
     pub fn is_physical_interface(name: &str, _data: &sysinfo::NetworkData) -> bool {
         !name.starts_with("lo")

@@ -27,3 +27,8 @@ pub fn nvidia_sleeping() -> bool {
 pub fn is_physical_interface(name: &str, data: &sysinfo::NetworkData) -> bool {
     !super::is_virtual_name(name) && !data.mac_address().is_unspecified()
 }
+
+/// Performance and efficiency core counts, where the system reports them (Apple Silicon).
+pub fn core_split() -> Option<(usize, usize)> {
+    None
+}

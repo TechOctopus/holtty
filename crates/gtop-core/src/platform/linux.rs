@@ -116,3 +116,8 @@ pub fn is_physical_interface(name: &str, _data: &sysinfo::NetworkData) -> bool {
         .join("device")
         .exists()
 }
+
+/// Performance and efficiency core counts, where the system reports them (Apple Silicon).
+pub fn core_split() -> Option<(usize, usize)> {
+    None
+}

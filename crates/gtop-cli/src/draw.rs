@@ -95,8 +95,16 @@ pub fn text(buf: &mut Buffer, x: u16, y: u16, max_w: u16, s: &str, style: Style)
 
 /// `label` on the left and `value` on the right of one line.
 pub fn kv(buf: &mut Buffer, area: Rect, y: u16, label: &str, value: &str, value_style: Style) {
-    text(buf, area.x, y, area.width, label, muted());
+    // The value wins: the label is clipped to leave it a space.
     let w = value.chars().count() as u16;
+    text(
+        buf,
+        area.x,
+        y,
+        area.width.saturating_sub(w + 1),
+        label,
+        muted(),
+    );
     if w < area.width {
         text(buf, area.right() - w, y, w, value, value_style);
     }
