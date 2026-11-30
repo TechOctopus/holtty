@@ -147,6 +147,8 @@ pub struct Layout {
     /// Prepended to a shown path to find it in the walk (macOS: /System/Volumes/Data).
     pub prefix: Option<PathBuf>,
     pub roots: Vec<Root>,
+    /// Why nothing may be removed from this drive (another system's, a boot partition, read-only).
+    pub look_only: Option<String>,
 }
 
 impl Layout {
@@ -161,7 +163,40 @@ impl Layout {
             home,
             prefix,
             roots,
+            look_only: None,
         }
+    }
+
+    /// What to measure on a drive from the drive list, by what kind of drive it is.
+    pub fn for_drive(drive: &crate::drives::Drive) -> Self {
+        use crate::drives::Kind;
+        let home = std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+        let top = drive.top.clone();
+        let mut layout = match drive.kind {
+            Kind::Main => Layout::new(Path::new(&drive.mount)),
+            kind => {
+                let roots = match kind {
+                    Kind::Windows => windows_roots(&top),
+                    Kind::Linux => other_linux_roots(&top),
+                    Kind::Boot => vec![root(&top, SYSTEM)],
+                    _ => data_roots(&home, &top),
+                };
+                let mut unique: Vec<Root> = Vec::with_capacity(roots.len());
+                for r in roots {
+                    unique.retain(|o| o.path != r.path);
+                    unique.push(r);
+                }
+                Layout {
+                    top,
+                    home,
+                    prefix: None,
+                    roots: unique,
+                    look_only: None,
+                }
+            }
+        };
+        layout.look_only = drive.look_only();
+        layout
     }
 
     /// Where a shown path is in the walk.
@@ -446,8 +481,15 @@ fn linux_roots(home: &Path, mount: &Path) -> Vec<Root> {
     v
 }
 
+/// `base` joined with a relative path written with either separator.
+fn under(base: &Path, rel: &str) -> PathBuf {
+    rel.split(['/', '\\'])
+        .filter(|p| !p.is_empty())
+        .fold(base.to_path_buf(), |p, part| p.join(part))
+}
+
 fn windows_roots(top: &Path) -> Vec<Root> {
-    let t = |p: &str| top.join(p);
+    let t = |p: &str| under(top, p);
     let mut v = vec![
         root(top, DOCUMENTS),
         root(t("Windows"), SYSTEM),
@@ -476,7 +518,7 @@ fn windows_roots(top: &Path) -> Vec<Root> {
         if skip || !e.file_type().is_ok_and(|f| f.is_dir()) {
             continue;
         }
-        let u = |p: &str| e.path().join(p);
+        let u = |p: &str| under(&e.path(), p);
         v.extend([
             Root {
                 path: e.path(),
@@ -491,6 +533,81 @@ fn windows_roots(top: &Path) -> Vec<Root> {
             root(u("Videos"), MOVIES),
             root(u("Music"), MUSIC),
         ]);
+    }
+    v
+}
+
+/// Another Linux install's root, seen from this one.
+fn other_linux_roots(top: &Path) -> Vec<Root> {
+    vec![
+        root(top, SYSTEM),
+        root(top.join("usr"), SYSTEM),
+        root(top.join("var"), SYSTEM),
+        root(top.join("var/cache"), SYSTEM),
+        root(top.join("var/log"), SYSTEM),
+        root(top.join("var/lib"), SYSTEM),
+        root(top.join("opt"), APPS),
+        root(top.join("home"), DOCUMENTS),
+        root(top.join("srv"), DOCUMENTS),
+    ]
+}
+
+/// On a drive that is all yours, folder names at the top say what they hold.
+fn folder_kind(name: &str) -> Option<usize> {
+    let n = name.to_lowercase();
+    let any = |list: &[&str]| list.contains(&n.as_str());
+    if any(&[
+        "pictures",
+        "photos",
+        "images",
+        "fotos",
+        "bilder",
+        "camera",
+        "dcim",
+        "screenshots",
+    ]) {
+        Some(PHOTOS)
+    } else if any(&["videos", "movies", "films", "video", "recordings"]) {
+        Some(MOVIES)
+    } else if any(&["music", "audio", "songs", "podcasts"]) {
+        Some(MUSIC)
+    } else if any(&[
+        "steamlibrary",
+        "steam",
+        "games",
+        "lutris",
+        "heroic",
+        "epic games",
+        "gog games",
+    ]) {
+        Some(APPS)
+    } else {
+        None
+    }
+}
+
+/// A data drive: everything on it is your files, its top folders named for what they hold, its own trash.
+fn data_roots(home: &Path, top: &Path) -> Vec<Root> {
+    let mut v = if !MAC && !WINDOWS {
+        linux_roots(home, top)
+    } else {
+        Vec::new()
+    };
+    v.retain(|r| r.path.starts_with(top) && r.path != Path::new("/"));
+    if !v.iter().any(|r| r.path == top) {
+        v.insert(0, root(top, DOCUMENTS));
+    }
+    for e in fs::read_dir(top).into_iter().flatten().flatten() {
+        if e.file_type().is_ok_and(|t| t.is_dir())
+            && let Some(kind) = folder_kind(&e.file_name().to_string_lossy())
+        {
+            v.push(root(e.path(), kind));
+        }
+    }
+    if MAC {
+        v.push(root(top.join(".Trashes"), TRASH));
+    } else if WINDOWS {
+        v.push(root(top.join("$Recycle.Bin"), TRASH));
     }
     v
 }
@@ -1256,6 +1373,7 @@ mod tests {
             top: dir.clone(),
             home: home.clone(),
             prefix: None,
+            look_only: None,
             roots: vec![
                 Root {
                     path: home.clone(),

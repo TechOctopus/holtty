@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{ClickEvent, Context, Div, ElementId, MouseMoveEvent, div, prelude::*, px};
 use gtop_core::Snapshot;
+use gtop_core::drives::{self, Drive};
 use gtop_core::du::{self, Entry, Progress, Tree};
 use gtop_core::format::bytes;
 use gtop_core::ramp::Rgb;
@@ -42,6 +43,8 @@ const COLS: [f32; 5] = [78., 84., 40., 44., 62.];
 const UNMEASURED: Rgb = Rgb::hex(0x5a5a5a);
 
 struct Scan {
+    /// The drive being measured.
+    mount: String,
     progress: Arc<Progress>,
     rx: Receiver<(Option<Tree>, Option<Summary>)>,
 }
@@ -119,9 +122,17 @@ impl Line {
 }
 
 pub struct DiskView {
-    pub summary: Option<Summary>,
-    tree: Option<Rc<Tree>>,
+    /// The last scan of each drive, by mount point.
+    summaries: HashMap<String, Summary>,
+    /// The walk of a whole drive, while it is kept.
+    tree: Option<(String, Rc<Tree>)>,
     running: Option<Scan>,
+    drives: Vec<Drive>,
+    drives_at: Option<Instant>,
+    /// The drive on screen, by mount point.
+    drive: Option<String>,
+    /// The Storage card's drive, whose space the snapshot has live.
+    main: Option<String>,
     pub closed: Option<Instant>,
     category: Option<usize>,
     stack: Vec<Level>,
@@ -137,8 +148,8 @@ pub struct DiskView {
     note: Option<(String, bool)>,
 }
 
-/// Where the last scan is saved.
-fn saved() -> Option<PathBuf> {
+/// The folder the scans are saved in.
+fn saved_dir() -> Option<PathBuf> {
     let home = std::env::home_dir()?;
     let dir = if cfg!(target_os = "macos") {
         home.join("Library/Caches")
@@ -150,12 +161,23 @@ fn saved() -> Option<PathBuf> {
             .filter(|p| p.is_absolute())
             .unwrap_or_else(|| home.join(".cache"))
     };
-    Some(dir.join("gtop").join("disk.json"))
+    Some(dir.join("gtop"))
+}
+
+/// Where a drive's last scan is saved: one file per drive, named after its mount point.
+fn saved(mount: &str) -> Option<PathBuf> {
+    let name: String = mount
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    Some(saved_dir()?.join(format!("disk-{name}.json")))
 }
 
 /// Save a scan, atomically, for the next start.
 fn save(summary: &Summary) {
-    let Some(path) = saved() else { return };
+    let Some(path) = saved(&summary.mount) else {
+        return;
+    };
     let _ = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
     if let Ok(json) = serde_json::to_vec(summary) {
         let tmp = path.with_extension("tmp");
@@ -174,14 +196,33 @@ fn name_of(p: &Path) -> String {
 
 impl DiskView {
     pub fn load() -> Self {
-        let summary = saved()
-            .and_then(|p| std::fs::read(p).ok())
-            .and_then(|b| serde_json::from_slice::<Summary>(&b).ok())
-            .filter(|s| s.version == Summary::VERSION && s.sizes.len() == CATEGORIES.len());
+        // Every saved scan (disk.json is where versions before the drive list kept the one scan).
+        let mut summaries: HashMap<String, Summary> = HashMap::new();
+        let files = saved_dir().and_then(|d| std::fs::read_dir(d).ok());
+        for e in files.into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if !(name.starts_with("disk") && name.ends_with(".json")) {
+                continue;
+            }
+            let Some(s) = std::fs::read(e.path())
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Summary>(&b).ok())
+                .filter(|s| s.version == Summary::VERSION && s.sizes.len() == CATEGORIES.len())
+            else {
+                continue;
+            };
+            if summaries.get(&s.mount).is_none_or(|old| old.at < s.at) {
+                summaries.insert(s.mount.clone(), s);
+            }
+        }
         DiskView {
-            summary,
+            summaries,
             tree: None,
             running: None,
+            drives: Vec::new(),
+            drives_at: None,
+            drive: None,
+            main: None,
             closed: None,
             category: None,
             stack: Vec::new(),
@@ -197,9 +238,48 @@ impl DiskView {
         }
     }
 
-    /// The saved scan, if it is of this disk.
+    /// The saved scan of a drive.
     pub fn summary_of(&self, mount: &str) -> Option<&Summary> {
-        self.summary.as_ref().filter(|s| s.mount == mount)
+        self.summaries.get(mount)
+    }
+
+    fn mount(&self) -> &str {
+        self.drive.as_deref().unwrap_or_default()
+    }
+
+    /// The scan of the drive on screen.
+    fn current(&self) -> Option<&Summary> {
+        self.summaries.get(self.mount())
+    }
+
+    fn current_mut(&mut self) -> Option<&mut Summary> {
+        let m = self.mount().to_string();
+        self.summaries.get_mut(&m)
+    }
+
+    /// The walk of the drive on screen, if it is kept.
+    fn tree_here(&self) -> Option<&Rc<Tree>> {
+        self.tree
+            .as_ref()
+            .filter(|(m, _)| m == self.mount())
+            .map(|(_, t)| t)
+    }
+
+    /// The scan running on the drive on screen.
+    fn running_here(&self) -> Option<&Scan> {
+        self.running.as_ref().filter(|r| r.mount == self.mount())
+    }
+
+    fn selected(&self) -> Option<&Drive> {
+        self.drives.iter().find(|d| d.mount == self.mount())
+    }
+
+    /// The drive on screen's total, used and available space.
+    fn space(&self, snap: &Disk) -> (u64, u64, u64) {
+        match self.selected() {
+            Some(d) if d.mount != snap.mount => (d.total, d.used, d.available),
+            _ => (snap.total, snap.used, snap.available),
+        }
     }
 
     pub fn opened(&mut self, d: &Disk) {
@@ -208,34 +288,90 @@ impl DiskView {
         if self.action.is_none() {
             self.note = None;
         }
-        if self.layout.is_none() {
-            self.layout = Some(Layout::new(Path::new(&d.mount)));
+        self.main = Some(d.mount.clone());
+        if self
+            .drives_at
+            .is_none_or(|at| at.elapsed() > Duration::from_secs(30))
+        {
+            let home = std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+            self.drives = drives::list(&home);
+            self.drives_at = Some(Instant::now());
         }
-        // First visit: measure straight away. Later the saved scan shows until Rescan.
-        if self.summary_of(&d.mount).is_none() && self.running.is_none() {
-            self.start(d);
+        // The Storage card's drive is always there, whatever the list found.
+        if !self.drives.iter().any(|x| x.mount == d.mount) {
+            self.drives.insert(
+                0,
+                Drive {
+                    id: d.mount.clone(),
+                    name: d.mount.clone(),
+                    mount: d.mount.clone(),
+                    top: PathBuf::from(&d.mount),
+                    fstype: String::new(),
+                    read_only: false,
+                    kind: drives::Kind::Main,
+                    total: d.total,
+                    used: d.used,
+                    available: d.available,
+                },
+            );
+        }
+        let mount = match &self.drive {
+            Some(m) if self.drives.iter().any(|x| &x.mount == m) => m.clone(),
+            _ => d.mount.clone(),
+        };
+        self.select_drive(&mount);
+    }
+
+    /// Show another drive. Its saved scan shows straight away; one never measured is measured now.
+    fn select_drive(&mut self, mount: &str) {
+        let Some(drive) = self.drives.iter().find(|d| d.mount == mount).cloned() else {
+            return;
+        };
+        if self.drive.as_deref() != Some(mount) {
+            self.drive = Some(mount.to_string());
+            self.category = None;
+            self.stack.clear();
+            self.junk = false;
+            self.shown = SHOWN;
+            self.hover = None;
+            self.ages.clear();
+        }
+        self.layout = Some(Layout::for_drive(&drive));
+        if self.current().is_none() && self.running_here().is_none() {
+            self.start();
         }
         self.pick_category();
     }
 
     fn pick_category(&mut self) {
         if self.category.is_none()
-            && let Some(s) = &self.summary
+            && let Some(s) = self.current()
         {
             self.category = (0..CATEGORIES.len()).max_by_key(|&i| s.size(i));
         }
     }
 
-    fn start(&mut self, d: &Disk) {
+    /// Measure the drive on screen.
+    fn start(&mut self) {
+        let Some(mut drive) = self.selected().cloned() else {
+            return;
+        };
         if let Some(old) = self.running.take() {
             old.progress.cancel.store(true, Ordering::Relaxed);
         }
-        let layout = Layout::new(Path::new(&d.mount));
+        if let Some(s) = drives::space_of(&drive.mount) {
+            (drive.total, drive.used, drive.available) = s;
+        }
+        let layout = Layout::for_drive(&drive);
         self.layout = Some(layout.clone());
         let progress = Arc::new(Progress::default());
         let (tx, rx) = mpsc::channel();
         let p = progress.clone();
-        let (mount, space) = (d.mount.clone(), (d.total, d.used, d.available));
+        let (mount, space) = (
+            drive.mount.clone(),
+            (drive.total, drive.used, drive.available),
+        );
+        let tag = mount.clone();
         thread::Builder::new()
             .name("gtop-disk".into())
             .spawn(move || {
@@ -253,7 +389,11 @@ impl DiskView {
                 let _ = tx.send((tree, summary));
             })
             .expect("disk thread");
-        self.running = Some(Scan { progress, rx });
+        self.running = Some(Scan {
+            mount: tag,
+            progress,
+            rx,
+        });
     }
 
     pub fn poll(&mut self, on_page: bool) -> bool {
@@ -268,14 +408,22 @@ impl DiskView {
         if let Some(scan) = &self.running {
             match scan.rx.try_recv() {
                 Ok((tree, summary)) => {
-                    self.tree = tree.map(Rc::new);
-                    if summary.is_some() {
-                        self.summary = summary;
+                    let mount = scan.mount.clone();
+                    self.tree = tree.map(|t| (mount.clone(), Rc::new(t)));
+                    if let Some(s) = summary {
+                        self.summaries.insert(mount.clone(), s);
                     }
                     self.running = None;
-                    self.stack.clear();
-                    self.ages.clear();
-                    self.pick_category();
+                    if mount == self.mount() {
+                        self.stack.clear();
+                        self.ages.clear();
+                        self.pick_category();
+                    }
+                    if let Some(d) = self.drives.iter_mut().find(|d| d.mount == mount)
+                        && let Some(s) = drives::space_of(&mount)
+                    {
+                        (d.total, d.used, d.available) = s;
+                    }
                     fresh = true;
                 }
                 Err(TryRecvError::Disconnected) => self.running = None,
@@ -500,7 +648,7 @@ impl DiskView {
                     l.at = None;
                 }
                 self.ages.remove(&path);
-                if let Some(s) = &mut self.summary {
+                if let Some(s) = self.current_mut() {
                     s.sizes[category] = s.sizes[category].saturating_sub(size);
                     if let Some(items) = s.items.get_mut(category) {
                         items.retain(|i| i.path != path);
@@ -551,7 +699,7 @@ impl DiskView {
                 left,
             } => {
                 let mut freed = 0;
-                if let Some(s) = &mut self.summary {
+                if let Some(s) = self.current_mut() {
                     let before = s.sizes[category];
                     freed = before.saturating_sub(left);
                     s.sizes[category] = left;
@@ -601,12 +749,12 @@ impl DiskView {
     /// The lines at the place on screen, biggest first, and whether that place is measured.
     fn lines(&self) -> (Vec<Line>, bool) {
         let Some(cat) = self.category else {
-            return (Vec::new(), self.running.is_none());
+            return (Vec::new(), self.running_here().is_none());
         };
         let age = |p: &PathBuf| self.ages.get(p).copied().flatten();
         match self.stack.last() {
             None => {
-                let Some(s) = &self.summary else {
+                let Some(s) = self.current() else {
                     return (Vec::new(), false);
                 };
                 let lines = s
@@ -614,7 +762,7 @@ impl DiskView {
                     .iter()
                     .map(|i| {
                         let open = i.dir.then(|| {
-                            let node = self.tree.as_ref().and_then(|t| {
+                            let node = self.tree_here().and_then(|t| {
                                 let walked = self.layout.as_ref()?.walked(&i.path);
                                 Some((t.clone(), t.find(&walked)?))
                             });
@@ -742,8 +890,9 @@ impl Dashboard {
                 time,
             )))));
         };
-        let summary = v.summary_of(&d.mount);
-        let running = v.running.as_ref();
+        let summary = v.current();
+        let running = v.running_here();
+        let (space_total, space_used, space_free) = v.space(d);
 
         let status = match (running, summary) {
             _ if v.action.is_some() => {
@@ -771,24 +920,45 @@ impl Dashboard {
         };
         let rescan = tool_button("rescan", Some("refresh"), "Rescan", false).on_click(cx.listener(
             |d, _: &ClickEvent, _, cx| {
-                if let Some(disk) = d.last.as_ref().and_then(|s| s.disk.clone()) {
-                    d.pages.disk.start(&disk);
-                }
+                d.pages.disk.start();
                 cx.notify();
             },
         ));
-        let mount_chip = div()
-            .flex()
-            .items_center()
-            .h(px(28.))
-            .px(px(9.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(crate::widgets::alpha(kit::WHITE, 0.11))
-            .bg(selected())
-            .text_size(px(12.))
-            .font_weight(gpui::FontWeight::MEDIUM)
-            .child(d.mount.clone());
+        // One button per drive, as on the dashboard; none when there is only one.
+        let drive_buttons =
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(4.))
+                .min_w(px(0.))
+                .when(v.drives.len() > 1, |el| {
+                    el.children(v.drives.iter().enumerate().map(|(i, drive)| {
+                        let mount = drive.mount.clone();
+                        let mut about = format!(
+                            "{} · {} of {} used",
+                            drive.mount,
+                            bytes(drive.used as f64),
+                            bytes(drive.total as f64)
+                        );
+                        if let Some(why) = drive.look_only() {
+                            about.push_str(&format!(" · {why}"));
+                        }
+                        tool_button(
+                            ("drive", i),
+                            None,
+                            drive.name.clone(),
+                            drive.mount == v.mount(),
+                        )
+                        .tooltip(kit::tip(about))
+                        .on_click(cx.listener(
+                            move |d, _: &ClickEvent, _, cx| {
+                                d.pages.disk.select_drive(&mount);
+                                d.pages.arm = None;
+                                cx.notify();
+                            },
+                        ))
+                    }))
+                });
 
         // The bar: the categories of the last scan, or what a first scan has measured so far.
         let (pieces, lead) = match (summary, running) {
@@ -814,7 +984,7 @@ impl Dashboard {
             ),
             _ => (Vec::new(), false),
         };
-        let total = d.total as f64;
+        let total = space_total as f64;
         let caption = match (v.hover, summary) {
             (Some(h), Some(s)) if h < CATEGORIES.len() => format!(
                 "{} · {} · {} of the disk",
@@ -863,7 +1033,7 @@ impl Dashboard {
             );
         let summary_card = card()
             .child(
-                top().child(mount_chip).child(
+                top().child(drive_buttons).child(
                     div()
                         .ml_auto()
                         .flex()
@@ -879,15 +1049,33 @@ impl Dashboard {
                 ),
             )
             .child(headline(
-                format!("{} used", bytes(d.used as f64)),
+                format!("{} used", bytes(space_used as f64)),
                 vec![
-                    format!("of {}", bytes(d.total as f64)),
-                    format!("{} free", bytes(d.available as f64)),
-                    format!("{} full", kit::share(d.used as f64, d.total as f64)),
+                    format!("of {}", bytes(space_total as f64)),
+                    format!("{} free", bytes(space_free as f64)),
+                    format!("{} full", kit::share(space_used as f64, space_total as f64)),
                 ],
             ))
             .child(bar)
-            .child(div().min_h(px(18.)).text_size(px(12.)).child(caption));
+            .child(div().min_h(px(18.)).text_size(px(12.)).child(caption))
+            .children(
+                v.layout
+                    .as_ref()
+                    .and_then(|l| l.look_only.clone())
+                    .map(|why| {
+                        div()
+                            .mt(px(8.))
+                            .px(px(12.))
+                            .py(px(8.))
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(crate::widgets::alpha(kit::WARNING, 0.32))
+                            .bg(crate::widgets::alpha(kit::WARNING, kit::SURFACE))
+                            .text_size(px(12.))
+                            .text_color(color(WARNING_FG))
+                            .child(format!("{why}."))
+                    }),
+            );
 
         div()
             .child(summary_card)
@@ -898,7 +1086,7 @@ impl Dashboard {
                     .items_start()
                     .gap(px(12.))
                     .child(self.disk_categories(summary, cx))
-                    .child(self.disk_browser(summary, d.total, cx)),
+                    .child(self.disk_browser(summary, space_total, cx)),
             )
     }
 
@@ -974,7 +1162,7 @@ impl Dashboard {
             return card()
                 .flex_1()
                 .min_w(px(0.))
-                .child(empty(if v.running.is_some() {
+                .child(empty(if v.running_here().is_some() {
                     "Measuring the disk. The first scan takes a while on a big disk."
                 } else {
                     "Nothing measured yet."
@@ -1130,7 +1318,7 @@ impl Dashboard {
                 self.disk_row(k, line, *verdict, reason, place, c.color, cx)
             })
             .collect();
-        let waiting = if v.running.is_some() && v.stack.is_empty() {
+        let waiting = if v.running_here().is_some() && v.stack.is_empty() {
             "Measuring…"
         } else {
             "Measuring this folder…"

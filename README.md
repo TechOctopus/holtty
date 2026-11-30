@@ -35,7 +35,8 @@ In the app, a card opens a page, built like the Brainhome dashboard's:
 - **Memory** (Memory card): RAM and swap by what holds them (your apps, system, files in RAM, kernel, cache).
   Apps are grouped by the service, app scope, session or container that started them (on Linux; by app
   elsewhere); open one for its processes, or quit it.
-- **Disk** (Storage card): the drive by category (Apps, Developer, Photos, Videos, Documents, Music, System
+- **Disk** (Storage card): switch between drives (other disks, a Windows partition or another Linux install,
+  the boot partition; those three are look only), each by category (Apps, Developer, Photos, Videos, Documents, Music, System
   data, Caches, Trash, after [fix-storage](https://github.com/govijr/fix-storage)), the biggest folders of
   each with a label (junk, unused, system) and why, when each was last changed, and where the space inside a
   folder is ("mostly in …, Go there"). Move things to the Trash (the Finder Trash, the Recycle Bin, or the

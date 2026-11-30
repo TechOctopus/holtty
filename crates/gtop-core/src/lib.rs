@@ -2,6 +2,7 @@
 //! storage and network, a [`History`] of recent samples, and the dot-matrix layout and color ramps
 //! that the terminal UI and the desktop app both draw.
 
+pub mod drives;
 pub mod du;
 pub mod format;
 pub mod history;

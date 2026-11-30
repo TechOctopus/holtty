@@ -134,6 +134,9 @@ pub fn cannot_remove(path: &Path, category: usize, layout: &Layout) -> Option<St
             os_name()
         ));
     }
+    if let Some(why) = &layout.look_only {
+        return Some(format!("{why}."));
+    }
     if !path.is_absolute()
         || path
             .components()
@@ -516,6 +519,7 @@ mod tests {
             top: PathBuf::from("/"),
             home: home.to_path_buf(),
             prefix: None,
+            look_only: None,
             roots: vec![
                 Root {
                     path: home.to_path_buf(),
@@ -533,18 +537,20 @@ mod tests {
 
     #[test]
     fn keeps_what_the_system_and_account_need() {
-        let home = PathBuf::from("/home/someone");
+        // A real absolute path on every platform (C:\… on Windows, /tmp/… or /var/folders/… elsewhere).
+        let home = std::env::temp_dir().join("someone");
         let l = layout(&home);
         assert!(cannot_remove(&home, DOCUMENTS, &l).is_some());
         assert!(
             cannot_remove(&home.join(".cache"), CACHES, &l).is_some(),
             "a root itself"
         );
+        #[cfg(unix)]
         assert!(cannot_remove(Path::new("/etc/passwd"), DOCUMENTS, &l).is_some());
         assert!(cannot_remove(&home.join("x/../y"), DOCUMENTS, &l).is_some());
         assert!(cannot_remove(&home.join("anything"), SYSTEM, &l).is_some());
         assert!(
-            cannot_remove(Path::new("/srv/data"), DOCUMENTS, &l).is_some(),
+            cannot_remove(&std::env::temp_dir().join("elsewhere"), DOCUMENTS, &l).is_some(),
             "outside the roots"
         );
         assert_eq!(
