@@ -50,11 +50,6 @@ impl Rgb {
             a[2] + (b[2] - a[2]) * t,
         ])
     }
-
-    /// This color laid over `under` at opacity `alpha` (for terminals, which have no alpha).
-    pub fn over(self, under: Rgb, alpha: f32) -> Rgb {
-        under.mix_srgb(self, alpha.clamp(0.0, 1.0))
-    }
 }
 
 fn lin(c: f32) -> f32 {

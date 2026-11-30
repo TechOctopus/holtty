@@ -3,11 +3,10 @@
 # gtop
 
 A system monitor that draws CPU, memory, GPU, temperature, storage and network as twinkling dot-matrix
-graphs, on macOS, Linux and Windows. It comes as a terminal dashboard (`gtop`) and a desktop app
-(`gtop-app`, drawn on the GPU with [GPUI](https://gpui.rs)).
+graphs, on macOS, Linux and Windows. It is a desktop app (`gtop-app`, drawn on the GPU with
+[GPUI](https://gpui.rs)) and a small command, `gtop`, that prints every reading once.
 
 ![Desktop app](docs/app-linux.png)
-![Terminal](docs/cli.png)
 
 ## What it does
 
@@ -27,10 +26,28 @@ Esc closes a page; Backspace goes up a folder.
 ## Run
 
 ```bash
-cargo run -p gtop-cli                  # terminal dashboard (q or Esc quits)
-cargo run -p gtop-cli -- --once        # one reading as text
-cargo run -p gtop-cli -- --json        # one reading as JSON
 cargo run -p gtop-app --release        # desktop app
+cargo run -p gtop-cli                  # print every reading once
+cargo run -p gtop-cli -- --json        # the same as JSON
+```
+
+```
+$ gtop
+CPU       21%
+Model     Intel Core i7-7700HQ · 4 cores, 8 threads · 3384 MHz
+  Core 0   46%  74°C
+  Core 1   41%  64°C
+Load      3.65 2.69 2.49
+
+Memory          4.27 GiB of 14.9 GiB used (29%)
+Available       10.6 GiB
+Free            2.59 GiB
+Cached          8.35 GiB
+  Apps          2.59 GiB
+  Files in RAM  69.9 MiB
+  Kernel        1.61 GiB
+Swap            3.53 GiB of 4.00 GiB
+…
 ```
 
 Building the app needs:
@@ -47,12 +64,12 @@ Building the app needs:
 ```
 crates/
   gtop-core/   reads the machine and decides everything shown: numbers, labels, colors, dot positions
-  gtop-cli/    the terminal dashboard (ratatui)
+  gtop-cli/    `gtop`: prints every reading once
   gtop-app/    the desktop app (GPUI)
 third_party/xattr/   a one-line patch for a gpui dependency
 ```
 
-Both front ends only draw what `gtop-core` gives them, so they always agree. Most readings come from
+The app and `gtop` only show what `gtop-core` gives them, so they always agree. Most readings come from
 [sysinfo](https://crates.io/crates/sysinfo); `gtop-core/src/platform/` adds what it lacks (Apple SMC
 temperatures, NVIDIA through NVML, AMD and Raspberry Pi GPUs, fans, the memory split). Anything a platform
 cannot report is shown as "—", never guessed.

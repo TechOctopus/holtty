@@ -93,8 +93,6 @@ fn lit_kind(seed: f32, spark_seed: f32) -> Kind {
 pub enum Paint {
     /// Every row has its own color, by the value at the top of the row.
     Rows(Ramp),
-    /// The whole column takes the color of its value (temperature: a hot stretch is red top to bottom).
-    Column(Ramp),
 }
 
 /// The dots of a time graph. `columns` holds one value per column (`None` = no samples) on a scale of
@@ -109,10 +107,7 @@ pub fn graph(
     seed: i64,
 ) -> Vec<Dot> {
     let mut dots = Vec::with_capacity(columns.len() * rows);
-    let (stops, by_column) = match paint {
-        Paint::Rows(r) => (r, false),
-        Paint::Column(r) => (r, true),
-    };
+    let Paint::Rows(stops) = paint;
     // Network ramps run 0–1 over the graph's height; the others are on the value's own scale (%, °C).
     let relative = stops[stops.len() - 1].0 <= 1.0;
     let row_tone: Vec<Rgb> = (0..rows)
@@ -134,7 +129,6 @@ pub fn graph(
         };
         let n = ((v / max) * rows as f64).round() as usize;
         let lit = if v > 0.0 { n.clamp(1, rows) } else { 0 };
-        let column_tone = by_column.then(|| ramp::at(stops, v as f32));
         for (r, &tone) in row_tone.iter().enumerate() {
             let kind = if r >= lit {
                 Kind::Idle
@@ -148,7 +142,7 @@ pub fn graph(
                 col: i as u16,
                 row: r as u16,
                 kind,
-                color: column_tone.unwrap_or(tone),
+                color: tone,
             });
         }
     }

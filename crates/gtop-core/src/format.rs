@@ -21,10 +21,6 @@ pub fn bytes(value: f64) -> String {
     format!("{v:.decimals$} {}", UNITS[i])
 }
 
-pub fn opt_bytes(value: Option<u64>) -> String {
-    value.map_or_else(|| "—".into(), |v| bytes(v as f64))
-}
-
 /// Bytes per second.
 pub fn rate(value: f64) -> String {
     format!("{}/s", bytes(value))
