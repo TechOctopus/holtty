@@ -1,0 +1,476 @@
+//! The pages a card opens in a dialog over the dashboard, built like the Brainhome dashboard's: Processes (the
+//! CPU card), Memory (what holds the RAM and swap) and Disk (what fills the drive, by category). Your own
+//! processes and apps can be quit with two clicks, and force quit if they do not quit within 5 seconds.
+
+mod disk;
+pub mod kit;
+mod memory;
+mod processes;
+
+use std::collections::{HashMap, HashSet};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use gpui::{ClickEvent, Context, Div, FontWeight, IntoElement, Pixels, Size, div, prelude::*, px};
+use gtop_core::Snapshot;
+use gtop_core::format::bytes;
+use gtop_core::procs::{self, Group, Process, Processes, Ram};
+use gtop_core::ramp::theme;
+
+use crate::Dashboard;
+use crate::widgets::{alpha, color};
+
+pub use disk::DiskView;
+use kit::{border, icon_button};
+use memory::MemView;
+use processes::ProcView;
+
+/// How often the process list is read while a page shows it.
+const REFRESH: Duration = Duration::from_secs(2);
+/// A process asked to quit that is still there after this may be force quit.
+const STUBBORN: Duration = Duration::from_secs(5);
+/// An armed button forgets the first press after this.
+const ARMED: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Page {
+    Processes,
+    Memory,
+    Disk,
+}
+
+impl Page {
+    fn title(self) -> &'static str {
+        match self {
+            Page::Processes => "Processes",
+            Page::Memory => "Memory",
+            Page::Disk => "Disk",
+        }
+    }
+}
+
+enum Msg {
+    List(Vec<Process>),
+    Note(String),
+}
+
+/// Processes to ask to quit, or to end at once.
+struct Order {
+    pids: Vec<(u32, u64)>,
+    force: bool,
+}
+
+/// The process list, read on its own thread while a page shows it.
+struct Feed {
+    rx: Receiver<Msg>,
+    orders: Sender<Order>,
+    list: Vec<Process>,
+    groups: Vec<Group>,
+    ram: Option<Ram>,
+    loaded: bool,
+}
+
+impl Feed {
+    fn start() -> Self {
+        let (tx, rx) = mpsc::channel();
+        let (orders, inbox) = mpsc::channel::<Order>();
+        thread::Builder::new()
+            .name("gtop-processes".into())
+            .spawn(move || {
+                let Ok(mut p) = Processes::new() else {
+                    let _ = tx.send(Msg::Note("The processes could not be read.".into()));
+                    return;
+                };
+                // CPU use is a difference: a first short interval so the list does not open empty.
+                thread::sleep(Duration::from_millis(400));
+                loop {
+                    if tx.send(Msg::List(p.read())).is_err() {
+                        return;
+                    }
+                    match inbox.recv_timeout(REFRESH) {
+                        Ok(order) => {
+                            for (pid, start) in order.pids {
+                                if let Err(e) = p.quit(pid, Some(start), order.force) {
+                                    let _ = tx.send(Msg::Note(e));
+                                }
+                            }
+                            thread::sleep(Duration::from_millis(300));
+                        }
+                        Err(RecvTimeoutError::Timeout) => {}
+                        Err(RecvTimeoutError::Disconnected) => return,
+                    }
+                }
+            })
+            .expect("process thread");
+        Feed {
+            rx,
+            orders,
+            list: Vec::new(),
+            groups: Vec::new(),
+            ram: None,
+            loaded: false,
+        }
+    }
+}
+
+/// Processes asked to quit, watched until they are gone.
+struct Pending {
+    /// What the outcome says: the process's or app's name.
+    label: String,
+    /// The stuck key a Force quit button looks for.
+    key: String,
+    pids: Vec<(u32, u64)>,
+    freed: u64,
+    force: bool,
+    at: Instant,
+}
+
+/// Everything the pages keep between frames.
+pub struct Pages {
+    pub page: Option<Page>,
+    feed: Option<Feed>,
+    arm: Option<(String, Instant)>,
+    pending: Vec<Pending>,
+    /// Keys of processes and apps that did not quit when asked: they get a Force quit button.
+    stuck: HashSet<String>,
+    note: Option<(String, bool)>,
+    procs: ProcView,
+    mem: MemView,
+    pub disk: DiskView,
+}
+
+impl Default for Pages {
+    fn default() -> Self {
+        Pages {
+            page: None,
+            feed: None,
+            arm: None,
+            pending: Vec::new(),
+            stuck: HashSet::new(),
+            note: None,
+            procs: ProcView::default(),
+            mem: MemView::default(),
+            disk: DiskView::load(),
+        }
+    }
+}
+
+impl Dashboard {
+    pub fn open(&mut self, page: Page) {
+        let p = &mut self.pages;
+        p.arm = None;
+        p.note = None;
+        match page {
+            Page::Processes | Page::Memory => {
+                if p.feed.is_none() {
+                    p.feed = Some(Feed::start());
+                }
+            }
+            Page::Disk => {
+                p.feed = None;
+                if let Some(d) = self.last.as_ref().and_then(|s| s.disk.as_ref()) {
+                    p.disk.opened(d);
+                }
+            }
+        }
+        if page == Page::Memory {
+            p.mem.opened();
+        }
+        p.page = Some(page);
+    }
+
+    pub fn close(&mut self) {
+        let p = &mut self.pages;
+        if p.page == Some(Page::Disk) {
+            p.disk.closed = Some(Instant::now());
+        }
+        p.page = None;
+        p.feed = None; // its thread ends at its next send
+        p.arm = None;
+        p.note = None;
+        p.pending.clear();
+        p.stuck.clear();
+    }
+
+    /// Take what the page threads sent. True when something changed.
+    pub fn poll_pages(&mut self) -> bool {
+        let memory = self.last.as_ref().map(|s| s.memory.clone());
+        let p = &mut self.pages;
+        let mut fresh = false;
+        if let Some(feed) = &mut p.feed {
+            loop {
+                match feed.rx.try_recv() {
+                    Ok(Msg::List(list)) => {
+                        feed.groups = procs::groups(&list);
+                        if let Some(m) = &memory {
+                            feed.ram = Some(procs::ram(&list, m));
+                        }
+                        feed.list = list;
+                        feed.loaded = true;
+                        p.note = settle(&mut p.pending, &mut p.stuck, &feed.list).or(p.note.take());
+                    }
+                    Ok(Msg::Note(n)) => p.note = Some((n, true)),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        feed.loaded = true;
+                        break;
+                    }
+                }
+                fresh = true;
+            }
+        }
+        fresh |= p.disk.poll(p.page == Some(Page::Disk));
+        fresh |= p.mem.poll();
+        if p.arm.as_ref().is_some_and(|(_, at)| at.elapsed() > ARMED) {
+            p.arm = None;
+            fresh = true;
+        }
+        fresh
+    }
+
+    pub fn on_page_key(&mut self, key: &str, typed: Option<&str>, command: bool) -> bool {
+        let Some(page) = self.pages.page else {
+            return false;
+        };
+        match (page, key) {
+            (Page::Processes, "escape") if !self.pages.procs.filter.is_empty() => {
+                self.pages.procs.filter.clear();
+            }
+            (_, "escape") => self.close(),
+            (Page::Processes, "backspace") => {
+                self.pages.procs.filter.pop();
+                self.pages.procs.shown = processes::SHOWN;
+            }
+            (Page::Processes, _) if !command => {
+                let Some(t) = typed.filter(|t| !t.chars().any(char::is_control)) else {
+                    return false;
+                };
+                if self.pages.procs.filter.chars().count() < 60 {
+                    self.pages.procs.filter.push_str(t);
+                    self.pages.procs.shown = processes::SHOWN;
+                    self.pages.arm = None;
+                }
+            }
+            (Page::Disk, "backspace" | "left") => return self.pages.disk.up(),
+            (Page::Memory, "backspace" | "left") => return self.pages.mem.up(),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Press a dangerous button: the first press arms it, the second returns true.
+    fn press(&mut self, key: &str) -> bool {
+        let p = &mut self.pages;
+        let armed = p
+            .arm
+            .as_ref()
+            .is_some_and(|(a, at)| a == key && at.elapsed() <= ARMED);
+        if armed {
+            p.arm = None;
+        } else {
+            p.arm = Some((key.to_string(), Instant::now()));
+        }
+        armed
+    }
+
+    fn armed(&self, key: &str) -> bool {
+        self.pages
+            .arm
+            .as_ref()
+            .is_some_and(|(a, at)| a == key && at.elapsed() <= ARMED)
+    }
+
+    /// Ask processes to quit, or end them; `key` is what a Force quit button looks for if they do not.
+    fn send_quit(&mut self, label: String, key: String, targets: Vec<Process>, force: bool) {
+        let p = &mut self.pages;
+        let Some(feed) = &p.feed else { return };
+        let pids: Vec<(u32, u64)> = targets.iter().map(|t| (t.pid, t.start)).collect();
+        if pids.is_empty() {
+            return;
+        }
+        let freed = targets.iter().map(|t| t.memory + t.swap).sum();
+        let _ = feed.orders.send(Order {
+            pids: pids.clone(),
+            force,
+        });
+        p.stuck.remove(&key);
+        p.pending.retain(|x| x.key != key);
+        p.pending.push(Pending {
+            label,
+            key,
+            pids,
+            freed,
+            force,
+            at: Instant::now(),
+        });
+        p.note = None;
+    }
+
+    /// Whether something with this key is being asked to quit right now.
+    fn quitting(&self, key: &str) -> bool {
+        self.pages.pending.iter().any(|x| x.key == key)
+    }
+
+    /// The open page as a dialog over the dashboard.
+    pub fn page_overlay(
+        &self,
+        snap: &Snapshot,
+        time: f32,
+        viewport: Size<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let page = self.pages.page?;
+        let body = match page {
+            Page::Processes => self.processes_page(time, cx),
+            Page::Memory => self.memory_page(snap, time, cx),
+            Page::Disk => self.disk_page(snap, time, cx),
+        };
+        let (vw, vh) = (f32::from(viewport.width), f32::from(viewport.height));
+        let head = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .py(px(12.))
+            .pr(px(12.))
+            .pl(px(20.))
+            .border_b_1()
+            .border_color(border())
+            .child(
+                div()
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(page.title()),
+            )
+            .child(
+                icon_button("page-close", "close", true)
+                    .size(px(32.))
+                    .on_click(cx.listener(|d, _: &ClickEvent, _, cx| {
+                        d.close();
+                        cx.notify();
+                    })),
+            );
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .id("backdrop")
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .bg(alpha(theme::BG, 0.7))
+                        .occlude()
+                        .on_click(cx.listener(|d, _: &ClickEvent, _, cx| {
+                            d.close();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div()
+                        .id("page")
+                        .occlude()
+                        .w(px((vw - 32.).min(1280.)))
+                        .h(px((vh - 48.).max(200.)))
+                        .flex()
+                        .flex_col()
+                        .rounded(px(12.))
+                        .border_1()
+                        .border_color(border())
+                        .bg(color(theme::CARD))
+                        .text_size(px(13.))
+                        .child(head)
+                        .child(
+                            div()
+                                .id(("page-body", page as usize))
+                                .flex_1()
+                                .min_h(px(0.))
+                                .overflow_y_scroll()
+                                .p(px(16.))
+                                .child(body.flex().flex_col().gap(px(12.))),
+                        ),
+                ),
+        )
+    }
+
+    fn note_line(&self) -> Option<Div> {
+        self.pages
+            .note
+            .as_ref()
+            .map(|(text, error)| kit::note(text, *error))
+    }
+}
+
+/// Check on the processes asked to quit: say when they are gone, or that they did not quit.
+fn settle(
+    pending: &mut Vec<Pending>,
+    stuck: &mut HashSet<String>,
+    list: &[Process],
+) -> Option<(String, bool)> {
+    let alive: HashMap<u32, u64> = list.iter().map(|p| (p.pid, p.start)).collect();
+    let mut note = None;
+    pending.retain(|x| {
+        let left = x
+            .pids
+            .iter()
+            .filter(|(pid, start)| alive.get(pid) == Some(start))
+            .count();
+        if left == 0 {
+            note = Some((
+                format!(
+                    "{} {}: about {} back.",
+                    if x.force { "Force quit" } else { "Quit" },
+                    x.label,
+                    bytes(x.freed as f64)
+                ),
+                false,
+            ));
+            return false;
+        }
+        let late = x.at.elapsed() > if x.force { Duration::from_millis(1500) } else { STUBBORN };
+        if late {
+            if x.force {
+                note = Some((format!("{}: {left} could not be stopped.", x.label), true));
+            } else {
+                stuck.insert(x.key.clone());
+                note = Some((
+                    format!(
+                        "{} is still running {} after being asked to quit. Use Force quit to stop it.",
+                        x.label,
+                        if left == 1 { "a process".to_string() } else { format!("{left} processes") }
+                    ),
+                    true,
+                ));
+            }
+            return false;
+        }
+        true
+    });
+    note
+}
+
+/// A "Show 40 more" button under a list.
+fn more(
+    id: &'static str,
+    left: usize,
+    step: usize,
+    on: impl Fn(&mut Dashboard) + 'static,
+    cx: &mut Context<Dashboard>,
+) -> impl IntoElement {
+    div().flex().justify_center().mt(px(10.)).child(
+        kit::tool_button(id, None, format!("Show {} more", left.min(step)), false).on_click(
+            cx.listener(move |d, _: &ClickEvent, _, cx| {
+                on(d);
+                cx.notify();
+            }),
+        ),
+    )
+}

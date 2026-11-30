@@ -183,7 +183,6 @@ pub mod theme {
     pub const TRACK: Rgb = Rgb::hex(0x2a2a2a);
     /// Chip background: foreground at 6 % over the card.
     pub const CHIP: Rgb = Rgb::hex(0x1e1e1e);
-    pub const HOT: Rgb = Rgb::hex(0xf7843a);
     pub const DOWN: Rgb = Rgb::hex(0x2ed3b0);
     pub const UP: Rgb = Rgb::hex(0xa061d1);
     /// How much of the foreground a spark mixes into its dot's color.
@@ -198,10 +197,11 @@ pub fn spark(tone: Rgb) -> Rgb {
 /// Category colors for the memory fill.
 pub mod category {
     use super::Rgb;
-    pub const APPS: Rgb = Rgb::hex(0x4f7fe0);
-    pub const COMPRESSED: Rgb = Rgb::hex(0x8c7bd2);
-    pub const FILES: Rgb = Rgb::hex(0xe8952a);
-    pub const KERNEL: Rgb = Rgb::hex(0xe05d6f);
+    // The Memory page's categories (Your apps, Files in RAM, Kernel), so the card and the page agree.
+    pub const APPS: Rgb = Rgb::hex(0x569cff);
+    pub const COMPRESSED: Rgb = Rgb::hex(0xaa7eff);
+    pub const FILES: Rgb = Rgb::hex(0xffac40);
+    pub const KERNEL: Rgb = Rgb::hex(0xf06078);
 }
 
 #[cfg(test)]

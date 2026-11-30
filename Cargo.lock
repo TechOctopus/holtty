@@ -2704,6 +2704,7 @@ dependencies = [
  "env_logger",
  "gpui",
  "gtop-core",
+ "serde_json",
 ]
 
 [[package]]

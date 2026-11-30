@@ -1,0 +1,1033 @@
+//! The Disk page, opened from the Storage card: what fills the drive, after fix-storage as on the Brainhome
+//! dashboard. A dot bar of the disk by category, the categories, and a folder browser with labels (junk,
+//! unused, system), ages and "mostly in …". The last scan is saved, so the page and the Storage card open
+//! with results instead of a wait; Rescan measures again.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use gpui::{ClickEvent, Context, Div, ElementId, MouseMoveEvent, div, prelude::*, px};
+use gtop_core::Snapshot;
+use gtop_core::du::{self, Entry, Progress, Tree};
+use gtop_core::format::bytes;
+use gtop_core::ramp::Rgb;
+use gtop_core::sampler::Disk;
+use gtop_core::storage::{self, CATEGORIES, Culprit, Item, Layout, Summary, Usage, Verdict};
+
+use super::kit::{
+    self, SUCCESS, WARNING_FG, card, cell, columns, dots, empty, fg, headline, icon_button, muted,
+    rich, row, selected, small, subhead, swatch, tag, tool_button, top,
+};
+use super::memory::{crumb, relative};
+use super::more;
+use crate::Dashboard;
+use crate::dots::{Bar, Piece, Probe};
+use crate::icons::icon;
+use crate::widgets::color;
+
+/// How long the walk of the whole disk is kept after the page closes (tens of MiB on a big disk).
+const KEEP_TREE: Duration = Duration::from_secs(5 * 60);
+const SHOWN: usize = 40;
+/// Column widths after the name: size, dots, share, age, actions.
+const COLS: [f32; 5] = [78., 84., 40., 44., 40.];
+/// Not measured yet, while a first scan runs.
+const UNMEASURED: Rgb = Rgb::hex(0x5a5a5a);
+
+struct Scan {
+    progress: Arc<Progress>,
+    rx: Receiver<(Option<Tree>, Option<Summary>)>,
+}
+
+/// A folder measured on its own, when the walk of the whole disk is not at hand.
+struct Sub {
+    path: PathBuf,
+    progress: Arc<Progress>,
+    rx: Receiver<Option<Tree>>,
+}
+
+/// A folder opened in the browser.
+struct Level {
+    path: PathBuf,
+    size: u64,
+    /// Where it is in a walk; `None` until it has been measured.
+    at: Option<(Rc<Tree>, usize)>,
+}
+
+#[derive(Clone)]
+enum Open {
+    Node(Rc<Tree>, usize),
+    Measure,
+}
+
+/// One line of the browser.
+struct Line {
+    path: PathBuf,
+    size: u64,
+    dir: bool,
+    count: u64,
+    used: Option<Usage>,
+    culprit: Option<Culprit>,
+    open: Option<Open>,
+}
+
+impl Line {
+    fn item(&self) -> Item {
+        Item {
+            path: self.path.clone(),
+            size: self.size,
+            dir: self.dir,
+            count: self.count,
+            used: self.used,
+            culprit: None,
+        }
+    }
+}
+
+pub struct DiskView {
+    pub summary: Option<Summary>,
+    tree: Option<Rc<Tree>>,
+    running: Option<Scan>,
+    pub closed: Option<Instant>,
+    category: Option<usize>,
+    stack: Vec<Level>,
+    junk: bool,
+    shown: usize,
+    hover: Option<usize>,
+    probe: Probe,
+    sub: Option<Sub>,
+    ages: HashMap<PathBuf, Option<Usage>>,
+    layout: Option<Layout>,
+}
+
+/// Where the last scan is saved.
+fn saved() -> Option<PathBuf> {
+    let home = std::env::home_dir()?;
+    let dir = if cfg!(target_os = "macos") {
+        home.join("Library/Caches")
+    } else if cfg!(target_os = "windows") {
+        std::env::var_os("LOCALAPPDATA").map_or_else(|| home.join("AppData/Local"), PathBuf::from)
+    } else {
+        std::env::var_os("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(|| home.join(".cache"))
+    };
+    Some(dir.join("gtop").join("disk.json"))
+}
+
+impl DiskView {
+    pub fn load() -> Self {
+        let summary = saved()
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|b| serde_json::from_slice::<Summary>(&b).ok())
+            .filter(|s| s.version == Summary::VERSION && s.sizes.len() == CATEGORIES.len());
+        DiskView {
+            summary,
+            tree: None,
+            running: None,
+            closed: None,
+            category: None,
+            stack: Vec::new(),
+            junk: false,
+            shown: SHOWN,
+            hover: None,
+            probe: Probe::default(),
+            sub: None,
+            ages: HashMap::new(),
+            layout: None,
+        }
+    }
+
+    /// The saved scan, if it is of this disk.
+    pub fn summary_of(&self, mount: &str) -> Option<&Summary> {
+        self.summary.as_ref().filter(|s| s.mount == mount)
+    }
+
+    pub fn opened(&mut self, d: &Disk) {
+        self.closed = None;
+        self.hover = None;
+        if self.layout.is_none() {
+            self.layout = Some(Layout::new(Path::new(&d.mount)));
+        }
+        // First visit: measure straight away. Later the saved scan shows until Rescan.
+        if self.summary_of(&d.mount).is_none() && self.running.is_none() {
+            self.start(d);
+        }
+        self.pick_category();
+    }
+
+    fn pick_category(&mut self) {
+        if self.category.is_none()
+            && let Some(s) = &self.summary
+        {
+            self.category = (0..CATEGORIES.len()).max_by_key(|&i| s.size(i));
+        }
+    }
+
+    fn start(&mut self, d: &Disk) {
+        if let Some(old) = self.running.take() {
+            old.progress.cancel.store(true, Ordering::Relaxed);
+        }
+        let layout = Layout::new(Path::new(&d.mount));
+        self.layout = Some(layout.clone());
+        let progress = Arc::new(Progress::default());
+        let (tx, rx) = mpsc::channel();
+        let p = progress.clone();
+        let (mount, space) = (d.mount.clone(), (d.total, d.used, d.available));
+        thread::Builder::new()
+            .name("gtop-disk".into())
+            .spawn(move || {
+                let started = Instant::now();
+                let tree = du::scan(&layout.top, &p);
+                let summary = tree.as_ref().map(|t| {
+                    let mut s =
+                        storage::split(t, &layout, &mount, space, p.files.load(Ordering::Relaxed));
+                    s.took = started.elapsed().as_secs_f32();
+                    s
+                });
+                if let (Some(s), Some(path)) = (&summary, saved()) {
+                    let _ = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
+                    if let Ok(json) = serde_json::to_vec(s) {
+                        let tmp = path.with_extension("tmp");
+                        if std::fs::write(&tmp, json).is_ok() {
+                            let _ = std::fs::rename(&tmp, &path);
+                        }
+                    }
+                }
+                let _ = tx.send((tree, summary));
+            })
+            .expect("disk thread");
+        self.running = Some(Scan { progress, rx });
+    }
+
+    pub fn poll(&mut self, on_page: bool) -> bool {
+        let mut fresh = false;
+        if on_page {
+            self.closed = None;
+        } else if self.closed.is_some_and(|at| at.elapsed() > KEEP_TREE) {
+            self.tree = None;
+            self.stack.clear();
+            self.closed = None;
+        }
+        if let Some(scan) = &self.running {
+            match scan.rx.try_recv() {
+                Ok((tree, summary)) => {
+                    self.tree = tree.map(Rc::new);
+                    if summary.is_some() {
+                        self.summary = summary;
+                    }
+                    self.running = None;
+                    self.stack.clear();
+                    self.ages.clear();
+                    self.pick_category();
+                    fresh = true;
+                }
+                Err(TryRecvError::Disconnected) => self.running = None,
+                Err(TryRecvError::Empty) => fresh |= on_page,
+            }
+        }
+        if !on_page {
+            return fresh;
+        }
+        // A folder opened without a walk at hand gets measured on its own.
+        if let Some(top) = self.stack.last()
+            && top.at.is_none()
+            && self.sub.as_ref().is_none_or(|s| s.path != top.path)
+        {
+            if let Some(old) = self.sub.take() {
+                old.progress.cancel.store(true, Ordering::Relaxed);
+            }
+            let path = top.path.clone();
+            let walked = self
+                .layout
+                .as_ref()
+                .map_or_else(|| path.clone(), |l| l.walked(&path));
+            let progress = Arc::new(Progress::default());
+            let (tx, rx) = mpsc::channel();
+            let p = progress.clone();
+            thread::Builder::new()
+                .name("gtop-folder".into())
+                .spawn(move || {
+                    let _ = tx.send(du::scan(&walked, &p));
+                })
+                .expect("folder thread");
+            self.sub = Some(Sub { path, progress, rx });
+        }
+        if let Some(sub) = &self.sub {
+            match sub.rx.try_recv() {
+                Ok(tree) => {
+                    if let Some(t) = tree {
+                        let t = Rc::new(t);
+                        for l in self
+                            .stack
+                            .iter_mut()
+                            .filter(|l| l.path == sub.path && l.at.is_none())
+                        {
+                            l.size = t.nodes[Tree::ROOT].size;
+                            l.at = Some((t.clone(), Tree::ROOT));
+                        }
+                    }
+                    self.sub = None;
+                    fresh = true;
+                }
+                Err(TryRecvError::Disconnected) => self.sub = None,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        // When the things on screen were last opened or changed.
+        let wanted: Vec<PathBuf> = self
+            .lines()
+            .0
+            .into_iter()
+            .take(self.shown)
+            .filter(|l| l.used.is_none() && l.count == 0)
+            .map(|l| l.path)
+            .filter(|p| !self.ages.contains_key(p))
+            .take(80)
+            .collect();
+        for p in wanted {
+            let walked = self
+                .layout
+                .as_ref()
+                .map_or_else(|| p.clone(), |l| l.walked(&p));
+            self.ages.insert(p, storage::usage(&walked));
+            fresh = true;
+        }
+        fresh
+    }
+
+    /// One folder up; false at the top.
+    pub fn up(&mut self) -> bool {
+        self.shown = SHOWN;
+        self.stack.pop().is_some()
+    }
+
+    fn select(&mut self, category: usize) {
+        self.category = Some(category);
+        self.stack.clear();
+        self.junk = false;
+        self.shown = SHOWN;
+    }
+
+    /// The lines at the place on screen, biggest first, and whether that place is measured.
+    fn lines(&self) -> (Vec<Line>, bool) {
+        let Some(cat) = self.category else {
+            return (Vec::new(), self.running.is_none());
+        };
+        let age = |p: &PathBuf| self.ages.get(p).copied().flatten();
+        match self.stack.last() {
+            None => {
+                let Some(s) = &self.summary else {
+                    return (Vec::new(), false);
+                };
+                let lines = s
+                    .items(cat)
+                    .iter()
+                    .map(|i| {
+                        let open = i.dir.then(|| {
+                            let node = self.tree.as_ref().and_then(|t| {
+                                let walked = self.layout.as_ref()?.walked(&i.path);
+                                Some((t.clone(), t.find(&walked)?))
+                            });
+                            node.map_or(Open::Measure, |(t, n)| Open::Node(t, n))
+                        });
+                        Line {
+                            path: i.path.clone(),
+                            size: i.size,
+                            dir: i.dir,
+                            count: i.count,
+                            used: i.used.or_else(|| age(&i.path)),
+                            culprit: i.culprit.clone(),
+                            open,
+                        }
+                    })
+                    .collect();
+                (lines, true)
+            }
+            Some(Level { at: None, .. }) => (Vec::new(), false),
+            Some(Level {
+                path,
+                at: Some((tree, node)),
+                ..
+            }) => {
+                let mut culprits = 0;
+                let lines = tree
+                    .entries(*node)
+                    .into_iter()
+                    .map(|(e, size)| match e {
+                        Entry::Dir(i) => {
+                            let p = path.join(&tree.nodes[i].name);
+                            let culprit = (culprits < 6).then(|| {
+                                culprits += 1;
+                                storage::culprit(tree, i, &p)
+                            });
+                            Line {
+                                used: age(&p),
+                                path: p,
+                                size,
+                                dir: true,
+                                count: 0,
+                                culprit,
+                                open: Some(Open::Node(tree.clone(), i)),
+                            }
+                        }
+                        Entry::File(name, _) => {
+                            let p = path.join(name);
+                            Line {
+                                used: age(&p),
+                                path: p,
+                                size,
+                                dir: false,
+                                count: 0,
+                                culprit: None,
+                                open: None,
+                            }
+                        }
+                        Entry::Rest { count, .. } => Line {
+                            path: path.clone(),
+                            size,
+                            dir: false,
+                            count,
+                            used: None,
+                            culprit: None,
+                            open: None,
+                        },
+                    })
+                    .collect();
+                (lines, true)
+            }
+        }
+    }
+
+    fn open(&mut self, line: &Line) {
+        let at = match &line.open {
+            Some(Open::Node(t, n)) => Some((t.clone(), *n)),
+            Some(Open::Measure) => None,
+            None => return,
+        };
+        self.stack.push(Level {
+            path: line.path.clone(),
+            size: line.size,
+            at,
+        });
+        self.shown = SHOWN;
+    }
+
+    /// Open every folder on the way to where the space is, landing in the one that holds it.
+    fn go_there(&mut self, line: &Line) {
+        let Some(c) = &line.culprit else { return };
+        self.open(line);
+        let folders: Vec<_> = c.chain.iter().filter(|p| p.dir).collect();
+        // The last folder of the chain is the answer itself: land in the folder above it.
+        let stop = if c.chain.last().is_some_and(|p| p.dir) {
+            folders.len().saturating_sub(1)
+        } else {
+            folders.len()
+        };
+        for part in folders.into_iter().take(stop) {
+            let at = self
+                .stack
+                .last()
+                .and_then(|l| l.at.clone())
+                .and_then(|(t, n)| {
+                    let name = part.path.file_name()?.to_string_lossy().into_owned();
+                    let child = *t.nodes[n].dirs.iter().find(|&&d| t.nodes[d].name == name)?;
+                    Some((t, child))
+                });
+            self.stack.push(Level {
+                path: part.path.clone(),
+                size: part.size,
+                at,
+            });
+        }
+    }
+}
+
+impl Dashboard {
+    pub(super) fn disk_page(&self, snap: &Snapshot, time: f32, cx: &mut Context<Self>) -> Div {
+        let v = &self.pages.disk;
+        let Some(d) = &snap.disk else {
+            return div().child(card().child(top().child(div().ml_auto().child(kit::status(
+                "No disk found",
+                None,
+                time,
+            )))));
+        };
+        let summary = v.summary_of(&d.mount);
+        let running = v.running.as_ref();
+
+        let status = match (running, summary) {
+            (Some(r), _) => format!(
+                "Measuring · {} so far · {} files",
+                bytes(r.progress.bytes.load(Ordering::Relaxed) as f64),
+                kit::group_digits(r.progress.files.load(Ordering::Relaxed))
+            ),
+            (None, Some(s)) => {
+                format!("Measured {}", kit::ago(storage::now().saturating_sub(s.at)))
+            }
+            (None, None) => "Not measured yet".into(),
+        };
+        let rescan = tool_button("rescan", Some("refresh"), "Rescan", false).on_click(cx.listener(
+            |d, _: &ClickEvent, _, cx| {
+                if let Some(disk) = d.last.as_ref().and_then(|s| s.disk.clone()) {
+                    d.pages.disk.start(&disk);
+                }
+                cx.notify();
+            },
+        ));
+        let mount_chip = div()
+            .flex()
+            .items_center()
+            .h(px(28.))
+            .px(px(9.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(crate::widgets::alpha(kit::WHITE, 0.11))
+            .bg(selected())
+            .text_size(px(12.))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .child(d.mount.clone());
+
+        // The bar: the categories of the last scan, or what a first scan has measured so far.
+        let (pieces, lead) = match (summary, running) {
+            (Some(s), _) => (
+                CATEGORIES
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| Piece {
+                        id: i,
+                        color: c.color,
+                        size: s.size(i) as f64,
+                    })
+                    .collect(),
+                false,
+            ),
+            (None, Some(r)) => (
+                vec![Piece {
+                    id: usize::MAX,
+                    color: UNMEASURED,
+                    size: r.progress.bytes.load(Ordering::Relaxed) as f64,
+                }],
+                true,
+            ),
+            _ => (Vec::new(), false),
+        };
+        let total = d.total as f64;
+        let caption = match (v.hover, summary) {
+            (Some(h), Some(s)) if h < CATEGORIES.len() => format!(
+                "{} · {} · {} of the disk",
+                CATEGORIES[h].name,
+                bytes(s.size(h) as f64),
+                kit::share(s.size(h) as f64, total)
+            ),
+            _ => String::new(),
+        };
+        let (p1, p2) = (pieces.clone(), v.probe.clone());
+        let bar = div()
+            .id("disk-bar")
+            .mt(px(12.))
+            .cursor_pointer()
+            .on_mouse_move(cx.listener(move |d, ev: &MouseMoveEvent, _, cx| {
+                let h = Bar::at(&p2, &p1, total, ev.position).filter(|&h| h < CATEGORIES.len());
+                if d.pages.disk.hover != h {
+                    d.pages.disk.hover = h;
+                    cx.notify();
+                }
+            }))
+            .on_hover(cx.listener(|d, on: &bool, _, cx| {
+                if !on {
+                    d.pages.disk.hover = None;
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(|d, _: &ClickEvent, _, cx| {
+                if let Some(h) = d.pages.disk.hover {
+                    d.pages.disk.select(h);
+                    cx.notify();
+                }
+            }))
+            .child(
+                Bar {
+                    pieces,
+                    total,
+                    rows: 7,
+                    hover: v.hover,
+                    lead,
+                    seed: 0,
+                    time,
+                    probe: v.probe.clone(),
+                }
+                .element(),
+            );
+        let summary_card = card()
+            .child(
+                top().child(mount_chip).child(
+                    div()
+                        .ml_auto()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .min_w(px(0.))
+                        .child(kit::status(status, running.map(|_| SUCCESS), time))
+                        .child(rescan),
+                ),
+            )
+            .child(headline(
+                format!("{} used", bytes(d.used as f64)),
+                vec![
+                    format!("of {}", bytes(d.total as f64)),
+                    format!("{} free", bytes(d.available as f64)),
+                    format!("{} full", kit::share(d.used as f64, d.total as f64)),
+                ],
+            ))
+            .child(bar)
+            .child(div().min_h(px(18.)).text_size(px(12.)).child(caption));
+
+        div().child(summary_card).child(
+            div()
+                .flex()
+                .items_start()
+                .gap(px(12.))
+                .child(self.disk_categories(summary, cx))
+                .child(self.disk_browser(summary, d.total, cx)),
+        )
+    }
+
+    fn disk_categories(&self, summary: Option<&Summary>, cx: &mut Context<Self>) -> Div {
+        let v = &self.pages.disk;
+        let biggest = summary
+            .map_or(1, |s| s.sizes.iter().copied().max().unwrap_or(1))
+            .max(1) as f64;
+        let rows = CATEGORIES.iter().enumerate().map(|(i, c)| {
+            let on = Some(i) == v.category;
+            let size = summary.map(|s| s.size(i));
+            div()
+                .id(("disk-cat", i))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .h(px(32.))
+                .px(px(8.))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .text_color(if on { fg() } else { muted() })
+                .when(on, |el| {
+                    el.bg(selected()).font_weight(gpui::FontWeight::MEDIUM)
+                })
+                .hover(|s| s.bg(selected()))
+                .on_hover(cx.listener(move |d, over: &bool, _, cx| {
+                    let h = over.then_some(i);
+                    if d.pages.disk.hover != h {
+                        d.pages.disk.hover = h;
+                        cx.notify();
+                    }
+                }))
+                .on_click(cx.listener(move |d, _: &ClickEvent, _, cx| {
+                    d.pages.disk.select(i);
+                    cx.notify();
+                }))
+                .child(swatch(c.color))
+                .child(div().flex_1().min_w(px(0.)).truncate().child(c.name))
+                .child(
+                    cell(76.)
+                        .text_color(fg())
+                        .child(size.map_or("—".into(), |s| bytes(s as f64))),
+                )
+                .child(dots(size.unwrap_or(0) as f64, biggest, c.color, 6.))
+        });
+        let blocked = summary.map_or(0, |s| s.blocked);
+        card()
+            .w(px(360.))
+            .flex_shrink_0()
+            .px(px(8.))
+            .py(px(12.))
+            .child(subhead("Categories"))
+            .child(div().flex().flex_col().gap(px(1.)).children(rows))
+            .when(blocked > 0, |el| {
+                el.child(
+                    div()
+                        .mt(px(10.))
+                        .mx(px(8.))
+                        .text_size(px(11.))
+                        .text_color(muted())
+                        .child(format!(
+                            "{} folder{} could not be read and count as System data.",
+                            kit::group_digits(blocked),
+                            if blocked == 1 { "" } else { "s" }
+                        )),
+                )
+            })
+    }
+
+    fn disk_browser(&self, summary: Option<&Summary>, total: u64, cx: &mut Context<Self>) -> Div {
+        let v = &self.pages.disk;
+        let Some(cat) = v.category else {
+            return card()
+                .flex_1()
+                .min_w(px(0.))
+                .child(empty(if v.running.is_some() {
+                    "Measuring the disk. The first scan takes a while on a big disk."
+                } else {
+                    "Nothing measured yet."
+                }));
+        };
+        let c = &CATEGORIES[cat];
+        let layout = v.layout.as_ref();
+        let tilde = |p: &Path| layout.map_or_else(|| p.display().to_string(), |l| l.tilde(p));
+        let place = v
+            .stack
+            .last()
+            .map_or_else(|| summary.map_or(0, |s| s.size(cat)), |l| l.size);
+        let mut crumbs = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(2.))
+            .min_w(px(0.))
+            .child(
+                crumb("disk-crumb-top", Some(c.color), c.name, v.stack.is_empty()).on_click(
+                    cx.listener(|d, _: &ClickEvent, _, cx| {
+                        d.pages.disk.stack.clear();
+                        d.pages.disk.shown = SHOWN;
+                        cx.notify();
+                    }),
+                ),
+            );
+        for (k, l) in v.stack.iter().enumerate() {
+            let name = if k == 0 {
+                tilde(&l.path)
+            } else {
+                l.path.file_name().map_or_else(
+                    || l.path.display().to_string(),
+                    |n| n.to_string_lossy().into_owned(),
+                )
+            };
+            crumbs = crumbs.child(div().text_color(muted()).child("/")).child(
+                crumb(("disk-crumb", k), None, name, k + 1 == v.stack.len()).on_click(cx.listener(
+                    move |d, _: &ClickEvent, _, cx| {
+                        d.pages.disk.stack.truncate(k + 1);
+                        d.pages.disk.shown = SHOWN;
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+        let meta = div()
+            .flex()
+            .flex_shrink_0()
+            .items_baseline()
+            .gap(px(10.))
+            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(
+                if summary.is_some() || !v.stack.is_empty() {
+                    bytes(place as f64)
+                } else {
+                    String::new()
+                },
+            ))
+            .child(div().text_size(px(12.)).text_color(muted()).child(format!(
+                "{} of the disk",
+                kit::share(place as f64, total as f64)
+            )));
+        let mut b = card()
+            .flex_1()
+            .min_w(px(0.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .min_h(px(20.))
+                    .child(crumbs)
+                    .child(meta),
+            )
+            .when(v.stack.is_empty(), |el| {
+                el.child(
+                    div()
+                        .mt(px(4.))
+                        .mx(px(6.))
+                        .text_size(px(12.))
+                        .text_color(muted())
+                        .child(c.blurb),
+                )
+            });
+
+        let (lines, done) = v.lines();
+        let now = storage::now();
+        let labelled: Vec<(Line, Verdict, String)> = lines
+            .into_iter()
+            .map(|l| {
+                let (verdict, reason) = storage::classify(&l.item(), cat, now);
+                (l, verdict, reason)
+            })
+            .collect();
+        let spare: u64 = labelled
+            .iter()
+            .filter(|(_, v, _)| matches!(v, Verdict::Junk | Verdict::Unused))
+            .map(|(l, ..)| l.size)
+            .sum();
+        if spare > 0 || v.junk {
+            b = b.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .min_h(px(28.))
+                    .mt(px(10.))
+                    .mb(px(6.))
+                    .child(
+                        div()
+                            .mr_auto()
+                            .pl(px(6.))
+                            .text_size(px(12.))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(color(WARNING_FG))
+                            .child(if spare > 0 {
+                                format!("{} probably not needed", bytes(spare as f64))
+                            } else {
+                                String::new()
+                            }),
+                    )
+                    .child(
+                        tool_button("junk", None, "Only junk and unused", v.junk).on_click(
+                            cx.listener(|d, _: &ClickEvent, _, cx| {
+                                d.pages.disk.junk = !d.pages.disk.junk;
+                                d.pages.disk.shown = SHOWN;
+                                cx.notify();
+                            }),
+                        ),
+                    ),
+            );
+        } else {
+            b = b.child(div().h(px(10.)));
+        }
+        let shown: Vec<&(Line, Verdict, String)> = labelled
+            .iter()
+            .filter(|(_, verdict, _)| !v.junk || matches!(verdict, Verdict::Junk | Verdict::Unused))
+            .collect();
+        let count = shown.len();
+        let rows: Vec<Div> = shown
+            .into_iter()
+            .take(v.shown)
+            .enumerate()
+            .map(|(k, (line, verdict, reason))| {
+                self.disk_row(k, line, *verdict, reason, place, c.color, cx)
+            })
+            .collect();
+        let waiting = if v.running.is_some() && v.stack.is_empty() {
+            "Measuring…"
+        } else {
+            "Measuring this folder…"
+        };
+        b.child(
+            div()
+                .flex()
+                .flex_col()
+                .border_t_1()
+                .border_color(kit::border())
+                .children(rows)
+                .when(count > v.shown, |el| {
+                    el.child(more(
+                        "more-disk",
+                        count - v.shown,
+                        SHOWN,
+                        |d| d.pages.disk.shown += SHOWN,
+                        cx,
+                    ))
+                })
+                .when(!done, |el| el.child(empty(waiting)))
+                .when(done && count == 0, |el| {
+                    el.child(empty(if v.junk {
+                        "Nothing labelled junk or unused here."
+                    } else {
+                        "Nothing here."
+                    }))
+                }),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn disk_row(
+        &self,
+        k: usize,
+        line: &Line,
+        verdict: Verdict,
+        reason: &str,
+        place: u64,
+        tone: Rgb,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let v = &self.pages.disk;
+        let layout = v.layout.as_ref();
+        let tilde = |p: &Path| layout.map_or_else(|| p.display().to_string(), |l| l.tilde(p));
+        let base = |p: &Path| {
+            p.file_name().map_or_else(
+                || p.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            )
+        };
+        let name = if line.count > 0 {
+            if v.stack.is_empty() {
+                format!(
+                    "{} smaller files in {}",
+                    kit::group_digits(line.count),
+                    tilde(&line.path)
+                )
+            } else {
+                format!("{} smaller files", kit::group_digits(line.count))
+            }
+        } else {
+            let n = if v.stack.is_empty() {
+                tilde(&line.path)
+            } else {
+                base(&line.path)
+            };
+            format!("{n}{}", if line.dir { "/" } else { "" })
+        };
+        let label = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .min_w(px(0.))
+            .child(icon(if line.dir { "folder" } else { "file" }, muted()))
+            .child(
+                div()
+                    .truncate()
+                    .text_color(if line.count > 0 { muted() } else { fg() })
+                    .child(name),
+            );
+        let path = line.path.clone();
+        let opener = |el: Div| -> Div {
+            if line.open.is_none() {
+                return el;
+            }
+            let path = path.clone();
+            div().min_w(px(0.)).child(
+                el.id(("disk-open", k))
+                    .cursor_pointer()
+                    .hover(|s| s.underline())
+                    .on_click(cx.listener(move |d, _: &ClickEvent, _, cx| {
+                        let line = d
+                            .pages
+                            .disk
+                            .lines()
+                            .0
+                            .into_iter()
+                            .find(|l| l.path == path && l.count == 0);
+                        if let Some(l) = line {
+                            d.pages.disk.open(&l);
+                        }
+                        cx.notify();
+                    })),
+            )
+        };
+        let mut name_col = div()
+            .flex_1()
+            .min_w(px(0.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(opener(label));
+        if let Some(t) = verdict.tag() {
+            name_col = name_col.child(tag(t, matches!(verdict, Verdict::Junk | Verdict::Unused)));
+        }
+        let walked = layout.map_or_else(|| line.path.clone(), |l| l.walked(&line.path));
+        let reveal = if line.dir || line.count > 0 {
+            walked
+        } else {
+            walked
+                .parent()
+                .map_or_else(|| walked.clone(), Path::to_path_buf)
+        };
+        let main = columns()
+            .child(name_col)
+            .child(cell(COLS[0]).child(bytes(line.size as f64)))
+            .child(dots(line.size as f64, place as f64, tone, 6.))
+            .child(small(COLS[2], kit::share(line.size as f64, place as f64)))
+            .child(small(
+                COLS[3],
+                line.used.map_or(String::new(), |u| {
+                    storage::short_age(storage::now().saturating_sub(u.at))
+                }),
+            ))
+            .child(
+                cell(COLS[4]).child(icon_button(("disk-reveal", k), "files", true).on_click(
+                    cx.listener(move |_, _: &ClickEvent, _, cx| cx.open_with_system(&reveal)),
+                )),
+            );
+        let mut lines = Vec::new();
+        if !reason.is_empty() {
+            lines.push(div().child(reason.to_string()));
+        }
+        if let Some(c) = &line.culprit {
+            if let Some(last) = c.chain.last() {
+                let path = line.path.clone();
+                lines.push(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_x(px(4.))
+                        .child(rich(vec![
+                            ("└ mostly in".into(), false),
+                            (relative(&last.path, &line.path, last.dir), true),
+                            (
+                                format!(
+                                    "{} · {}",
+                                    bytes(last.size as f64),
+                                    kit::share(last.size as f64, line.size as f64)
+                                ),
+                                false,
+                            ),
+                        ]))
+                        .when(line.open.is_some(), |el| {
+                            el.child(
+                                div()
+                                    .id(ElementId::Name(format!("go-{k}").into()))
+                                    .ml(px(6.))
+                                    .text_color(fg())
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .underline()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |d, _: &ClickEvent, _, cx| {
+                                        let line = d
+                                            .pages
+                                            .disk
+                                            .lines()
+                                            .0
+                                            .into_iter()
+                                            .find(|l| l.path == path && l.count == 0);
+                                        if let Some(l) = line {
+                                            d.pages.disk.go_there(&l);
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child("Go there"),
+                            )
+                        }),
+                );
+            } else if c.top.len() > 1 {
+                let mut parts = vec![("└ spread over".to_string(), false)];
+                for (i, t) in c.top.iter().enumerate() {
+                    parts.push((base(&t.path), true));
+                    parts.push((
+                        format!(
+                            "{}{}",
+                            bytes(t.size as f64),
+                            if i + 1 < c.top.len() { "," } else { "" }
+                        ),
+                        false,
+                    ));
+                }
+                lines.push(rich(parts));
+            }
+        }
+        row(main, lines)
+    }
+}

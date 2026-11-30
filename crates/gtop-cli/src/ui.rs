@@ -355,7 +355,7 @@ fn chips(buf: &mut Buffer, area: Rect, y: u16, chips: &[Chip], columns: usize) {
             chip(muted()),
         );
         if vw + 2 < r.width {
-            let color = if c.hot { theme::HOT } else { theme::FG };
+            let color = c.celsius.map_or(theme::FG, |t| ramp::at(ramp::TEMP, t));
             draw::text(
                 buf,
                 r.right() - vw - 1,
@@ -385,7 +385,7 @@ fn temperature(buf: &mut Buffer, area: Rect, cards: &Cards, ctx: &Ctx) {
         g,
         ctx,
         |p| p.temp.map(f64::from),
-        Paint::Column(ramp::TEMP),
+        Paint::Rows(ramp::TEMP),
     );
     draw::caption(buf, inner, cy, "10 min · 0–100 °C", "", "now", muted());
     if !t.chips.is_empty() {

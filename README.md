@@ -12,7 +12,7 @@ It comes in two parts:
 | | What | License |
 | --- | --- | --- |
 | **`gtop` CLI** | Terminal dashboard, `--json` and `--once` output | MIT |
-| **gtop app** | Native window drawn on the GPU with [GPUI](https://gpui.rs) (Zed's UI framework) | MIT |
+| **gtop app** | Native window drawn on the GPU with [GPUI](https://gpui.rs) (Zed's UI framework); click a card for details | MIT |
 
 ![Desktop app](docs/app-linux.png)
 ![Terminal](docs/cli.png)
@@ -26,6 +26,22 @@ crates/
   gtop-app/    `gtop-app` binary: GPUI desktop app
 third_party/xattr/   one-line patch for a gpui dependency (see Cargo.toml)
 ```
+
+In the app, a card opens a page, built like the Brainhome dashboard's:
+
+- **Processes** (CPU card): what runs, its share of all cores, the memory it keeps for itself and how long it
+  has run; type to filter, sort by CPU or memory. Quit your own processes with two clicks, force quit if they
+  hang.
+- **Memory** (Memory card): RAM and swap by what holds them (your apps, system, files in RAM, kernel, cache).
+  Apps are grouped by the service, app scope, session or container that started them (on Linux; by app
+  elsewhere); open one for its processes, or quit it.
+- **Disk** (Storage card): the drive by category (Apps, Developer, Photos, Videos, Documents, Music, System
+  data, Caches, Trash, after [fix-storage](https://github.com/govijr/fix-storage)), the biggest folders of
+  each with a label (junk, unused, system) and why, when each was last changed, and where the space inside a
+  folder is ("mostly in …, Go there"). The last scan is saved, so the Storage card's fill is split by category
+  from then on; Rescan measures again.
+
+Esc closes a page; Backspace goes up a folder.
 
 Both front ends only draw. All readings, numbers, labels, colors and dot positions come from `gtop-core`,
 so the CLI and the app always agree, and each new platform reading reaches both of them.

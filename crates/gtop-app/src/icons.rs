@@ -1,0 +1,85 @@
+//! The line icons the pages use, the same shapes as the Brainhome dashboard's, drawn by GPUI as tinted SVGs.
+
+use std::borrow::Cow;
+
+use gpui::{AssetSource, Hsla, SharedString, Svg, prelude::*, px, svg};
+
+/// Icon bodies on a 24 × 24 grid, stroked like the dashboard's (1.75 px, round ends).
+const ICONS: [(&str, &str); 12] = [
+    (
+        "folder",
+        r#"<path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H9l2 2.5h7.5A2.5 2.5 0 0 1 21 10v7.5a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5v-10Z"/>"#,
+    ),
+    (
+        "file",
+        r#"<path d="M14 3H7.5A2.5 2.5 0 0 0 5 5.5v13A2.5 2.5 0 0 0 7.5 21h9a2.5 2.5 0 0 0 2.5-2.5V8l-5-5Z"/><path d="M14 3v5h5"/>"#,
+    ),
+    (
+        "files",
+        r#"<path d="M8 6.5V5a2 2 0 0 1 2-2h5l5 5v9a2 2 0 0 1-2 2h-1.5"/><path d="M4 9a2 2 0 0 1 2-2h5l4 4v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V9Z"/>"#,
+    ),
+    (
+        "cpu",
+        r#"<rect x="5" y="5" width="14" height="14" rx="3"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/>"#,
+    ),
+    (
+        "grid",
+        r#"<rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/>"#,
+    ),
+    (
+        "memory",
+        r#"<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10v4m5-4v4m5-4v4M7 18v3m5-3v3m5-3v3"/>"#,
+    ),
+    ("power", r#"<path d="M12 3v8M7.1 6.2a8 8 0 1 0 9.8 0"/>"#),
+    (
+        "refresh",
+        r#"<path d="M20 11a8 8 0 0 0-14.5-4M4 4v4h4M4 13a8 8 0 0 0 14.5 4M20 20v-4h-4"/>"#,
+    ),
+    ("close", r#"<path d="m6 6 12 12M6 18 18 6"/>"#),
+    (
+        "search",
+        r#"<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/>"#,
+    ),
+    ("chevron", r#"<path d="m15 18-6-6 6-6"/>"#),
+    (
+        "trash",
+        r#"<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/>"#,
+    ),
+];
+
+pub struct Assets;
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        let name = path
+            .strip_prefix("icons/")
+            .and_then(|p| p.strip_suffix(".svg"));
+        Ok(name
+            .and_then(|n| ICONS.iter().find(|(k, _)| *k == n))
+            .map(|(_, body)| {
+                Cow::Owned(
+                    format!(
+                        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">{body}</svg>"#
+                    )
+                    .into_bytes(),
+                )
+            }))
+    }
+
+    fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
+        Ok(ICONS
+            .iter()
+            .map(|(k, _)| SharedString::from(format!("icons/{k}.svg")))
+            .filter(|p| p.starts_with(path))
+            .collect())
+    }
+}
+
+/// A 16 px icon in `tint`.
+pub fn icon(name: &'static str, tint: Hsla) -> Svg {
+    svg()
+        .path(SharedString::from(format!("icons/{name}.svg")))
+        .size(px(16.))
+        .flex_shrink_0()
+        .text_color(tint)
+}

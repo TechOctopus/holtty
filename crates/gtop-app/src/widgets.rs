@@ -227,7 +227,9 @@ pub fn chips(chips: &[Chip], columns: usize) -> Div {
                     div()
                         .flex_shrink_0()
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(color(if c.hot { theme::HOT } else { theme::FG }))
+                        .text_color(color(
+                            c.celsius.map_or(theme::FG, |t| ramp::at(ramp::TEMP, t)),
+                        ))
                         .child(c.value.clone()),
                 )
         }))

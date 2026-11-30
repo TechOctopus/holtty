@@ -6,6 +6,7 @@ use gpui::{Bounds, IntoElement, Pixels, Window, canvas, fill, point, prelude::*,
 use gtop_core::history::WINDOW_MS;
 use gtop_core::matrix::{self, Dot, Kind, Paint, Segment};
 use gtop_core::ramp::Ramp;
+use gtop_core::ramp::theme;
 use gtop_core::{Point, bucket};
 
 use crate::widgets::alpha;
@@ -157,5 +158,171 @@ fn paint(
             }
             _ => circle(window, cx, cy, radius, d.tone(), a),
         }
+    }
+}
+
+/// A segment of a [`Bar`]: an id to report under the pointer, its color and size.
+#[derive(Clone)]
+pub struct Piece {
+    pub id: usize,
+    pub color: gtop_core::ramp::Rgb,
+    pub size: f64,
+}
+
+/// Where a bar was last painted, so the pointer can be matched to its segments.
+pub type Probe = Rc<std::cell::Cell<Option<Bounds<Pixels>>>>;
+
+/// The Disk and Memory pages' bar: the whole disk or RAM laid out left to right, each segment as wide as its
+/// share and filled with dots in its color over a faint wash, the space nobody uses as faint dots. While one
+/// segment is pointed at, it brightens and the others dim. `lead` makes the columns at the growing edge of a
+/// scan burn white.
+pub struct Bar {
+    pub pieces: Vec<Piece>,
+    pub total: f64,
+    pub rows: usize,
+    pub hover: Option<usize>,
+    pub lead: bool,
+    pub seed: i64,
+    pub time: f32,
+    pub probe: Probe,
+}
+
+impl Bar {
+    /// Each segment's span in pixels across a bar `width` wide.
+    pub fn spans(pieces: &[Piece], total: f64, width: f32) -> Vec<(usize, f32, f32)> {
+        let mut x = 0.0;
+        let mut out = Vec::new();
+        for p in pieces {
+            let w = (p.size.max(0.0) / total.max(1.0)) as f32 * width;
+            if w >= 0.5 {
+                out.push((p.id, x, x + w));
+            }
+            x += w;
+        }
+        out
+    }
+
+    /// The segment under a window position, if any.
+    pub fn at(
+        probe: &Probe,
+        pieces: &[Piece],
+        total: f64,
+        position: gpui::Point<Pixels>,
+    ) -> Option<usize> {
+        let b = probe.get()?;
+        if !b.contains(&position) {
+            return None;
+        }
+        let x = f32::from(position.x - b.origin.x);
+        Self::spans(pieces, total, f32::from(b.size.width))
+            .into_iter()
+            .find(|(_, x0, x1)| x >= *x0 && x < *x1)
+            .map(|(id, ..)| id)
+    }
+
+    pub fn element(self) -> impl IntoElement {
+        let Bar {
+            pieces,
+            total,
+            rows,
+            hover,
+            lead,
+            seed,
+            time,
+            probe,
+        } = self;
+        let height = rows as f32 * CELL + if rows > 3 { 9. } else { 7. };
+        canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                probe.set(Some(bounds));
+                let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+                let cell = if w < 500. { 7. } else { CELL };
+                let spans = Self::spans(&pieces, total, w);
+                let filled = spans.last().map_or(0.0, |s| s.2);
+                let top = ((h - rows as f32 * cell) / 2.0).round();
+                let radius = (cell * 0.24).max(1.0);
+                let origin = bounds.origin;
+                let level = |id: usize| match hover {
+                    None => 1.0,
+                    Some(h) if h == id => 1.15,
+                    Some(_) => 0.4,
+                };
+                let tone = |id: usize| {
+                    pieces
+                        .iter()
+                        .find(|p| p.id == id)
+                        .map_or(theme::FG, |p| p.color)
+                };
+                // A faint wash behind each segment's dots.
+                for &(id, x0, x1) in &spans {
+                    let b = Bounds::new(
+                        point(origin.x + px(x0), origin.y + px(top)),
+                        size(px((x1 - x0).max(1.0)), px(rows as f32 * cell)),
+                    );
+                    window.paint_quad(
+                        fill(b, alpha(tone(id), 0.08 * level(id)))
+                            .corner_radii(px((cell * 0.45).min((x1 - x0) / 2.0))),
+                    );
+                }
+                let dot = |window: &mut Window, cx: f32, cy: f32, r: f32, c, a: f32| {
+                    if a <= 0.004 {
+                        return;
+                    }
+                    let b = Bounds::new(
+                        point(origin.x + px(cx - r), origin.y + px(cy - r)),
+                        size(px(2. * r), px(2. * r)),
+                    );
+                    window.paint_quad(fill(b, alpha(c, a.min(1.0))).corner_radii(px(r)));
+                };
+                let cols = (w / cell).floor() as usize;
+                let offset = (w - cols as f32 * cell) / 2.0;
+                let inset = cell * 0.3;
+                let mut index = 0;
+                for col in 0..cols {
+                    let cx = offset + col as f32 * cell + cell / 2.0;
+                    while index < spans.len() && cx >= spans[index].2 {
+                        index += 1;
+                    }
+                    let seg = spans.get(index);
+                    let within = seg.is_some_and(|s| cx >= s.1 + inset && cx <= s.2 - inset);
+                    let edge = if lead && cx <= filled {
+                        (1.0 - (filled - cx) / (cell * 3.0)).max(0.0)
+                    } else {
+                        0.0
+                    };
+                    for row in 0..rows {
+                        let cy = top + row as f32 * cell + cell / 2.0;
+                        let Some(&(id, x0, x1)) = seg.filter(|_| within) else {
+                            if seg.is_none_or(|s| cx > s.2 || cx < s.1) {
+                                dot(window, cx, cy, radius * 0.8, theme::FG, 0.07);
+                            }
+                            continue;
+                        };
+                        let _ = (x0, x1);
+                        let l = level(id);
+                        let kind = matrix::hash(col as i64 + seed, row as i64);
+                        let phase = matrix::hash(row as i64 + 101, col as i64 + 17);
+                        let tw = 0.72 + 0.28 * (time * (0.8 + phase * 2.6) + phase * 40.0).sin();
+                        let c = tone(id);
+                        let spark = gtop_core::ramp::spark(c);
+                        if edge > 0.0 && kind < 0.35 + edge * 0.65 {
+                            dot(window, cx, cy, radius, spark, 0.6 + edge * 0.4);
+                        } else if kind < 0.5 {
+                            dot(window, cx, cy, radius, c, 0.45 * tw * l);
+                        } else if kind < 0.86 {
+                            dot(window, cx, cy, radius, c, 0.95 * tw * l);
+                        } else {
+                            for (scale, ring) in [(3.2, 0.12), (2.3, 0.18), (1.6, 0.28)] {
+                                dot(window, cx, cy, radius * scale, spark, ring * 0.4 * tw * l);
+                            }
+                            dot(window, cx, cy, radius, spark, 0.95 * tw * l.min(1.0));
+                        }
+                    }
+                }
+            },
+        )
+        .w_full()
+        .h(px(height))
     }
 }

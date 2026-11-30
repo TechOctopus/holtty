@@ -2,11 +2,14 @@
 //! storage and network, a [`History`] of recent samples, and the dot-matrix layout and color ramps
 //! that the terminal UI and the desktop app both draw.
 
+pub mod du;
 pub mod format;
 pub mod history;
 pub mod matrix;
+pub mod procs;
 pub mod ramp;
 pub mod sampler;
+pub mod storage;
 pub mod view;
 
 mod platform;

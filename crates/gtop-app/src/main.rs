@@ -1,6 +1,8 @@
 //! gtop desktop app: the dashboard as a native GPU-drawn window (GPUI), on macOS, Linux and Windows.
 
 mod dots;
+mod icons;
+mod pages;
 mod widgets;
 
 use std::sync::mpsc::{self, Receiver};
@@ -8,16 +10,18 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Application, Bounds, Context, IntoElement, Render, Timer, TitlebarOptions, Window,
-    WindowBounds, WindowOptions, div, prelude::*, px, size,
+    App, Application, Bounds, ClickEvent, Context, FocusHandle, IntoElement, KeyDownEvent, Render,
+    Stateful, Timer, TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px,
+    size,
 };
 use gtop_core::matrix::Paint;
-use gtop_core::ramp::{self, theme};
+use gtop_core::ramp::{self, Rgb, theme};
 use gtop_core::view::{self, Cards};
 use gtop_core::{History, Point, Sampler, Snapshot};
 
 use crate::dots::{Fill, Graph, Series};
-use crate::widgets::{caption, card, chips, color, kv, meter_row, value};
+use crate::pages::{Page, Pages};
+use crate::widgets::{alpha, caption, card, chips, color, kv, meter_row, value};
 
 /// Frames per second for the twinkle; the readings themselves come once a second.
 const FRAME: Duration = Duration::from_millis(83);
@@ -31,6 +35,10 @@ struct Dashboard {
     /// Whether the window had focus at the last frame. Unfocused, the dots stop twinkling and the window
     /// redraws only when a reading arrives, so a dashboard left in the background costs next to nothing.
     active: bool,
+    /// The page a card opened, if any, and what it keeps.
+    pages: Pages,
+    focus: FocusHandle,
+    cores: f32,
 }
 
 impl Dashboard {
@@ -58,7 +66,7 @@ impl Dashboard {
             loop {
                 Timer::after(FRAME).await;
                 let alive = this.update(cx, |d, cx| {
-                    let mut fresh = false;
+                    let mut fresh = d.poll_pages();
                     while let Ok(snap) = d.readings.try_recv() {
                         d.history.push(Point::from(&snap));
                         d.last = Some(snap);
@@ -81,14 +89,26 @@ impl Dashboard {
             readings: rx,
             started: Instant::now(),
             active: true,
+            pages: Pages::default(),
+            focus: cx.focus_handle(),
+            cores: thread::available_parallelism().map_or(1, |n| n.get()) as f32,
         }
     }
 }
 
 impl Render for Dashboard {
-    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.active = window.is_window_active();
         let root = div()
+            .relative()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|d, ev: &KeyDownEvent, _, cx| {
+                let k = &ev.keystroke;
+                let command = k.modifiers.control || k.modifiers.platform || k.modifiers.alt;
+                if d.on_page_key(&k.key, k.key_char.as_deref(), command) {
+                    cx.notify();
+                }
+            }))
             .size_full()
             .bg(color(theme::BG))
             .text_color(color(theme::FG))
@@ -136,12 +156,18 @@ impl Render for Dashboard {
         let temp = temp_card(
             &cards,
             Graph::new(
-                series(|p| p.temp.map(f64::from), Paint::Column(ramp::TEMP), 100.0),
+                series(|p| p.temp.map(f64::from), Paint::Rows(ramp::TEMP), 100.0),
                 None,
                 time,
             ),
         );
-        let storage = storage_card(&cards, time);
+        let split = snap
+            .disk
+            .as_ref()
+            .and_then(|d| self.pages.disk.summary_of(&d.mount))
+            .map(|s| s.segments())
+            .unwrap_or_default();
+        let storage = storage_card(&cards, split, time);
         let scale = cards.network.scale;
         let net_graph = Graph::new(
             series(|p| Some(p.rx), Paint::Rows(ramp::DOWN), scale),
@@ -149,11 +175,16 @@ impl Render for Dashboard {
             time,
         );
         let network = network_card(&cards, net_graph);
+        // CPU opens the processes, Memory what holds it, Storage what fills the drive.
+        let cpu = openable(cpu, "cpu-card", Page::Processes, cx);
+        let memory = openable(memory, "memory-card", Page::Memory, cx);
+        let storage = openable(storage, "storage-card", Page::Disk, cx);
+        let overlay = self.page_overlay(snap, time, window.viewport_size(), cx);
 
         // Wide: CPU, Memory, GPU, Temperature over Storage and a three-wide Network. Narrower: two columns.
         let wide = window.viewport_size().width >= px(1180.);
         let row = || div().flex().gap(px(12.)).flex_1().min_h(px(0.));
-        if wide {
+        let root = if wide {
             root.child(
                 row()
                     .flex_grow()
@@ -167,8 +198,26 @@ impl Render for Dashboard {
             root.child(row().child(cpu).child(memory))
                 .child(row().child(gpu).child(temp))
                 .child(row().child(storage.flex_1()).child(network.flex_1()))
-        }
+        };
+        root.children(overlay)
     }
+}
+
+/// A card that opens a page when clicked.
+fn openable(
+    card: gpui::Div,
+    id: &'static str,
+    page: Page,
+    cx: &mut Context<Dashboard>,
+) -> Stateful<gpui::Div> {
+    card.id(id)
+        .cursor_pointer()
+        .hover(|s| s.border_color(alpha(Rgb::hex(0xffffff), 0.22)))
+        .on_click(cx.listener(move |d, _: &ClickEvent, window, cx| {
+            d.open(page);
+            window.focus(&d.focus);
+            cx.notify();
+        }))
 }
 
 trait Flex3: Styled + Sized {
@@ -203,7 +252,7 @@ fn cpu_card(cards: &Cards, graph: Graph) -> gpui::Div {
     card("CPU", &c.meta)
         .child(value(&c.value, "%"))
         .child(graph.element())
-        .child(caption("10 min", "", "now"))
+        .child(caption("10 min", "Click for processes", "now"))
         .child(details)
 }
 
@@ -220,7 +269,7 @@ fn memory_card(cards: &Cards, time: f32) -> gpui::Div {
             }
             .element(),
         )
-        .child(caption("0%", &m.caption, "100%"))
+        .child(caption("0%", "Click for apps", "100%"))
         .child(
             div()
                 .flex()
@@ -276,20 +325,21 @@ fn temp_card(cards: &Cards, graph: Graph) -> gpui::Div {
     c
 }
 
-fn storage_card(cards: &Cards, time: f32) -> gpui::Div {
+/// The Storage card; with a scan of the disk, its fill is split by what fills the disk.
+fn storage_card(cards: &Cards, split: Vec<gtop_core::matrix::Segment>, time: f32) -> gpui::Div {
     let s = &cards.storage;
     card("Storage", &s.meta)
         .child(value(&s.value, &s.unit))
         .child(
             Fill {
                 percent: s.percent,
-                segments: Vec::new(),
+                segments: split,
                 fallback: ramp::DISK,
                 time,
             }
             .element(),
         )
-        .child(caption("0%", &s.caption, "100%"))
+        .child(caption("0%", "Click for folders", "100%"))
         .child(
             div()
                 .flex()
@@ -307,7 +357,6 @@ fn network_card(cards: &Cards, graph: Graph) -> gpui::Div {
             .flex()
             .flex_col()
             .gap(px(4.))
-            .flex_1()
             .min_w(px(0.))
             .child(
                 div()
@@ -325,11 +374,13 @@ fn network_card(cards: &Cards, graph: Graph) -> gpui::Div {
             .flex_1()
             .min_h(px(0.))
             .gap(px(24.))
+            // Upload under Download, so the graph keeps most of the card's width.
             .child(
                 div()
                     .flex()
+                    .flex_col()
                     .gap(px(16.))
-                    .w(px(420.))
+                    .w(px(240.))
                     .flex_shrink_0()
                     .child(dir("▼ Download", theme::DOWN, &n.down))
                     .child(dir("▲ Upload", theme::UP, &n.up)),
@@ -349,28 +400,36 @@ fn network_card(cards: &Cards, graph: Graph) -> gpui::Div {
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
-    Application::new().run(|cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("gtop".into()),
+    Application::new()
+        .with_assets(icons::Assets)
+        .run(|cx: &mut App| {
+            let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("gtop".into()),
+                        ..Default::default()
+                    }),
+                    window_min_size: Some(size(px(760.), px(640.))),
+                    app_id: Some("gtop".into()),
                     ..Default::default()
-                }),
-                window_min_size: Some(size(px(760.), px(640.))),
-                app_id: Some("gtop".into()),
-                ..Default::default()
-            },
-            |_, cx| cx.new(Dashboard::new),
-        )
-        .expect("open window");
-        cx.on_window_closed(|cx| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
-        cx.activate(true);
-    });
+                },
+                |window, cx| {
+                    cx.new(|cx| {
+                        let d = Dashboard::new(cx);
+                        window.focus(&d.focus);
+                        d
+                    })
+                },
+            )
+            .expect("open window");
+            cx.on_window_closed(|cx| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+            cx.activate(true);
+        });
 }

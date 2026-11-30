@@ -19,7 +19,8 @@ pub struct Meter {
 pub struct Chip {
     pub label: String,
     pub value: String,
-    pub hot: bool,
+    /// The reading, for its color on the temperature ramp (as the Brainhome dashboard colors its chips).
+    pub celsius: Option<f32>,
 }
 
 #[derive(Clone, Debug)]
@@ -101,8 +102,6 @@ pub struct Cards {
     pub storage: Storage,
     pub network: Network,
 }
-
-const HOT: f32 = 70.0;
 
 pub fn cards(s: &Snapshot, history: &History) -> Cards {
     Cards {
@@ -282,7 +281,7 @@ fn temperature(s: &Snapshot) -> Temperature {
             .map(|(i, v)| Chip {
                 label: format!("C{i}"),
                 value: v.map_or("—".into(), |v| format!("{v:.0}°")),
-                hot: v.is_some_and(|v| v >= HOT),
+                celsius: *v,
             })
             .collect();
         ("Per CPU", chips, 4)
@@ -297,7 +296,7 @@ fn temperature(s: &Snapshot) -> Temperature {
             .map(|x| Chip {
                 label: sensor_label(&x.label),
                 value: format!("{:.0}°", x.celsius),
-                hot: x.celsius >= HOT,
+                celsius: Some(x.celsius),
             })
             .collect();
         ("Sensors", chips, 2)
