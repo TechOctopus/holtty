@@ -8,6 +8,7 @@ pub mod history;
 pub mod matrix;
 pub mod procs;
 pub mod ramp;
+pub mod remove;
 pub mod sampler;
 pub mod storage;
 pub mod view;

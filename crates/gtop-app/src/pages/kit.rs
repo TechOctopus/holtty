@@ -364,6 +364,31 @@ pub fn note(text: &str, error: bool) -> Div {
         .child(text.to_string())
 }
 
+/// A small dark label shown while the pointer rests on a button: why it is disabled, what it does.
+pub struct Tip(SharedString);
+
+impl gpui::Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        div()
+            .max_w(px(360.))
+            .px(px(8.))
+            .py(px(5.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(alpha(WHITE, 0.12))
+            .bg(color(Rgb::hex(0x1c1c1c)))
+            .text_size(px(12.))
+            .text_color(fg())
+            .child(self.0.clone())
+    }
+}
+
+/// A tooltip builder for `.tooltip(…)`.
+pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut gpui::App) -> gpui::AnyView {
+    let text: SharedString = text.into();
+    move |_, cx| cx.new(|_| Tip(text.clone())).into()
+}
+
 /// A byte count the way the dashboard's lists show it.
 pub fn share(part: f64, whole: f64) -> String {
     if whole > 0.0 {

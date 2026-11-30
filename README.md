@@ -38,8 +38,10 @@ In the app, a card opens a page, built like the Brainhome dashboard's:
 - **Disk** (Storage card): the drive by category (Apps, Developer, Photos, Videos, Documents, Music, System
   data, Caches, Trash, after [fix-storage](https://github.com/govijr/fix-storage)), the biggest folders of
   each with a label (junk, unused, system) and why, when each was last changed, and where the space inside a
-  folder is ("mostly in …, Go there"). The last scan is saved, so the Storage card's fill is split by category
-  from then on; Rescan measures again.
+  folder is ("mostly in …, Go there"). Move things to the Trash (the Finder Trash, the Recycle Bin, or the
+  freedesktop Trash your Linux file manager shows) and clear Caches or empty the Trash, each with two clicks;
+  folders the system or your account needs, and anything a package manager owns, are never removed. The last
+  scan is saved, so the Storage card's fill is split by category from then on; Rescan measures again.
 
 Esc closes a page; Backspace goes up a folder.
 

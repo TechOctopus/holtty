@@ -1,14 +1,15 @@
 //! The Disk page, opened from the Storage card: what fills the drive, after fix-storage as on the Brainhome
 //! dashboard. A dot bar of the disk by category, the categories, and a folder browser with labels (junk,
-//! unused, system), ages and "mostly in …". The last scan is saved, so the page and the Storage card open
-//! with results instead of a wait; Rescan measures again.
+//! unused, system), ages and "mostly in …". Things can be moved to the Trash, and caches and the Trash
+//! cleared, with two clicks; `remove` checks every request against fix-storage's rules again. The last scan
+//! is saved, so the page and the Storage card open with results instead of a wait; Rescan measures again.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -17,8 +18,9 @@ use gtop_core::Snapshot;
 use gtop_core::du::{self, Entry, Progress, Tree};
 use gtop_core::format::bytes;
 use gtop_core::ramp::Rgb;
+use gtop_core::remove;
 use gtop_core::sampler::Disk;
-use gtop_core::storage::{self, CATEGORIES, Culprit, Item, Layout, Summary, Usage, Verdict};
+use gtop_core::storage::{self, CATEGORIES, Culprit, Item, Layout, Summary, TRASH, Usage, Verdict};
 
 use super::kit::{
     self, SUCCESS, WARNING_FG, card, cell, columns, dots, empty, fg, headline, icon_button, muted,
@@ -35,7 +37,7 @@ use crate::widgets::color;
 const KEEP_TREE: Duration = Duration::from_secs(5 * 60);
 const SHOWN: usize = 40;
 /// Column widths after the name: size, dots, share, age, actions.
-const COLS: [f32; 5] = [78., 84., 40., 44., 40.];
+const COLS: [f32; 5] = [78., 84., 40., 44., 62.];
 /// Not measured yet, while a first scan runs.
 const UNMEASURED: Rgb = Rgb::hex(0x5a5a5a);
 
@@ -49,6 +51,33 @@ struct Sub {
     path: PathBuf,
     progress: Arc<Progress>,
     rx: Receiver<Option<Tree>>,
+}
+
+/// A removal or a clearing running on its own thread.
+struct Action {
+    /// The path being removed, or "clear:<category>".
+    key: String,
+    /// What the status line says meanwhile.
+    doing: String,
+    /// The item being deleted right now, while clearing.
+    current: Arc<Mutex<PathBuf>>,
+    rx: Receiver<Done>,
+}
+
+enum Done {
+    Removed {
+        path: PathBuf,
+        size: u64,
+        category: usize,
+        /// Where it went, when it went to the Trash.
+        result: Result<Option<PathBuf>, String>,
+    },
+    Cleared {
+        category: usize,
+        cleared: remove::Cleared,
+        /// What the category still holds.
+        left: u64,
+    },
 }
 
 /// A folder opened in the browser.
@@ -103,6 +132,9 @@ pub struct DiskView {
     sub: Option<Sub>,
     ages: HashMap<PathBuf, Option<Usage>>,
     layout: Option<Layout>,
+    action: Option<Action>,
+    /// The outcome of the last removal: text, and whether it failed.
+    note: Option<(String, bool)>,
 }
 
 /// Where the last scan is saved.
@@ -119,6 +151,25 @@ fn saved() -> Option<PathBuf> {
             .unwrap_or_else(|| home.join(".cache"))
     };
     Some(dir.join("gtop").join("disk.json"))
+}
+
+/// Save a scan, atomically, for the next start.
+fn save(summary: &Summary) {
+    let Some(path) = saved() else { return };
+    let _ = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
+    if let Ok(json) = serde_json::to_vec(summary) {
+        let tmp = path.with_extension("tmp");
+        if std::fs::write(&tmp, json).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    }
+}
+
+fn name_of(p: &Path) -> String {
+    p.file_name().map_or_else(
+        || p.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
 }
 
 impl DiskView {
@@ -141,6 +192,8 @@ impl DiskView {
             sub: None,
             ages: HashMap::new(),
             layout: None,
+            action: None,
+            note: None,
         }
     }
 
@@ -152,6 +205,9 @@ impl DiskView {
     pub fn opened(&mut self, d: &Disk) {
         self.closed = None;
         self.hover = None;
+        if self.action.is_none() {
+            self.note = None;
+        }
         if self.layout.is_none() {
             self.layout = Some(Layout::new(Path::new(&d.mount)));
         }
@@ -191,14 +247,8 @@ impl DiskView {
                     s.took = started.elapsed().as_secs_f32();
                     s
                 });
-                if let (Some(s), Some(path)) = (&summary, saved()) {
-                    let _ = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
-                    if let Ok(json) = serde_json::to_vec(s) {
-                        let tmp = path.with_extension("tmp");
-                        if std::fs::write(&tmp, json).is_ok() {
-                            let _ = std::fs::rename(&tmp, &path);
-                        }
-                    }
+                if let Some(s) = &summary {
+                    save(s);
                 }
                 let _ = tx.send((tree, summary));
             })
@@ -229,6 +279,17 @@ impl DiskView {
                     fresh = true;
                 }
                 Err(TryRecvError::Disconnected) => self.running = None,
+                Err(TryRecvError::Empty) => fresh |= on_page,
+            }
+        }
+        if let Some(a) = &self.action {
+            match a.rx.try_recv() {
+                Ok(done) => {
+                    self.action = None;
+                    self.finish(done);
+                    fresh = true;
+                }
+                Err(TryRecvError::Disconnected) => self.action = None,
                 Err(TryRecvError::Empty) => fresh |= on_page,
             }
         }
@@ -300,6 +361,228 @@ impl DiskView {
             fresh = true;
         }
         fresh
+    }
+
+    /// Why `path` cannot be removed from here, if it cannot.
+    fn blocked(&self, line: &Line, category: usize) -> Option<String> {
+        if line.count > 0 {
+            return Some("Open the folder to remove its files one by one.".into());
+        }
+        let Some(layout) = &self.layout else {
+            return Some("Measure the disk first.".into());
+        };
+        remove::cannot_remove(&line.path, category, layout)
+    }
+
+    /// Something is being measured or removed: removing waits.
+    fn busy(&self) -> bool {
+        self.action.is_some() || self.running.is_some()
+    }
+
+    /// Move a line to the Trash, or delete it for good in Caches and the Trash, on its own thread.
+    fn remove(&mut self, line: &Line, category: usize) {
+        if self.busy() || self.blocked(line, category).is_some() {
+            return;
+        }
+        let Some(layout) = self.layout.clone() else {
+            return;
+        };
+        let (path, size) = (line.path.clone(), line.size);
+        let for_good = remove::deletes_for_good(category);
+        let (tx, rx) = mpsc::channel();
+        let target = path.clone();
+        thread::Builder::new()
+            .name("gtop-remove".into())
+            .spawn(move || {
+                // Checked again here: the rules, not the page, decide.
+                let result = match remove::cannot_remove(&target, category, &layout) {
+                    Some(why) => Err(why),
+                    None if for_good => remove::delete_for_good(&target, category).map(|()| None),
+                    None => remove::move_to_trash(&target, &layout).map(Some),
+                };
+                let _ = tx.send(Done::Removed {
+                    path: target,
+                    size,
+                    category,
+                    result,
+                });
+            })
+            .expect("remove thread");
+        self.note = None;
+        self.action = Some(Action {
+            key: path.to_string_lossy().into_owned(),
+            doing: if for_good {
+                format!("Deleting {}…", name_of(&path))
+            } else {
+                format!("Moving {} to the Trash…", name_of(&path))
+            },
+            current: Arc::default(),
+            rx,
+        });
+    }
+
+    /// Delete everything in Caches or the Trash for good, then measure what is left.
+    fn clear(&mut self, category: usize) {
+        if self.busy() || !remove::clearable(category) {
+            return;
+        }
+        let Some(layout) = self.layout.clone() else {
+            return;
+        };
+        let current: Arc<Mutex<PathBuf>> = Arc::default();
+        let (tx, rx) = mpsc::channel();
+        let now = current.clone();
+        thread::Builder::new()
+            .name("gtop-clear".into())
+            .spawn(move || {
+                let cleared = remove::clear(category, &layout, |p| {
+                    if let Ok(mut c) = now.lock() {
+                        *c = p.to_path_buf();
+                    }
+                });
+                let left = layout
+                    .roots
+                    .iter()
+                    .filter(|r| r.category == category)
+                    .filter_map(|r| du::scan(&layout.walked(&r.path), &Progress::default()))
+                    .map(|t| t.nodes[Tree::ROOT].size)
+                    .sum();
+                let _ = tx.send(Done::Cleared {
+                    category,
+                    cleared,
+                    left,
+                });
+            })
+            .expect("clear thread");
+        self.note = None;
+        self.action = Some(Action {
+            key: format!("clear:{category}"),
+            doing: if category == TRASH {
+                "Emptying the Trash…".into()
+            } else {
+                format!("Clearing {}…", CATEGORIES[category].name.to_lowercase())
+            },
+            current,
+            rx,
+        });
+    }
+
+    /// Bring the saved scan and the browser up to date after a removal, as fix-storage does.
+    fn finish(&mut self, done: Done) {
+        // Folder walks that held the removed things are out of date: measure again when shown.
+        self.tree = None;
+        match done {
+            Done::Removed {
+                path,
+                result: Err(e),
+                ..
+            } => {
+                let first = e
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .chars()
+                    .take(160)
+                    .collect::<String>();
+                self.note = Some((
+                    format!("Could not remove {}: {first}", name_of(&path)),
+                    true,
+                ));
+            }
+            Done::Removed {
+                path,
+                size,
+                category,
+                result: Ok(trashed),
+            } => {
+                for l in self.stack.iter_mut().filter(|l| path.starts_with(&l.path)) {
+                    l.size = l.size.saturating_sub(size);
+                    l.at = None;
+                }
+                self.ages.remove(&path);
+                if let Some(s) = &mut self.summary {
+                    s.sizes[category] = s.sizes[category].saturating_sub(size);
+                    if let Some(items) = s.items.get_mut(category) {
+                        items.retain(|i| i.path != path);
+                        for i in items.iter_mut().filter(|i| path.starts_with(&i.path)) {
+                            i.size = i.size.saturating_sub(size);
+                            i.culprit = None;
+                        }
+                    }
+                    match &trashed {
+                        // Still on the disk, now in the Trash.
+                        Some(dest) => {
+                            s.sizes[TRASH] += size;
+                            let item = Item {
+                                path: dest.clone(),
+                                size,
+                                dir: path.is_dir() || dest.is_dir(),
+                                count: 0,
+                                used: None,
+                                culprit: None,
+                            };
+                            let list = &mut s.items[TRASH];
+                            list.push(item);
+                            list.sort_by_key(|i| std::cmp::Reverse(i.size));
+                        }
+                        None => {
+                            s.measured = s.measured.saturating_sub(size);
+                            s.used = s.used.saturating_sub(size);
+                            s.available += size;
+                        }
+                    }
+                    save(s);
+                }
+                self.note = Some((
+                    match trashed {
+                        Some(_) => format!(
+                            "Moved {} ({}) to the Trash. Empty the Trash to get the space back.",
+                            name_of(&path),
+                            bytes(size as f64)
+                        ),
+                        None => format!("Deleted {} ({}).", name_of(&path), bytes(size as f64)),
+                    },
+                    false,
+                ));
+            }
+            Done::Cleared {
+                category,
+                cleared,
+                left,
+            } => {
+                let mut freed = 0;
+                if let Some(s) = &mut self.summary {
+                    let before = s.sizes[category];
+                    freed = before.saturating_sub(left);
+                    s.sizes[category] = left;
+                    s.items[category].retain(|i| i.path.exists());
+                    s.measured = s.measured.saturating_sub(freed);
+                    s.used = s.used.saturating_sub(freed);
+                    s.available += freed;
+                    save(s);
+                }
+                self.stack.clear();
+                self.ages.clear();
+                let name = if category == TRASH {
+                    "The Trash".to_string()
+                } else {
+                    CATEGORIES[category].name.to_string()
+                };
+                let skipped = cleared.skipped;
+                self.note = Some((
+                    format!(
+                        "{name}: {} cleared.{}",
+                        bytes(freed as f64),
+                        match skipped {
+                            0 => String::new(),
+                            1 => " 1 item was in use or protected and left alone.".into(),
+                            n => format!(" {n} items were in use or protected and left alone."),
+                        }
+                    ),
+                    false,
+                ));
+            }
+        }
     }
 
     /// One folder up; false at the top.
@@ -463,6 +746,19 @@ impl Dashboard {
         let running = v.running.as_ref();
 
         let status = match (running, summary) {
+            _ if v.action.is_some() => {
+                let a = v.action.as_ref().expect("checked");
+                let now = a.current.lock().map(|c| c.clone()).unwrap_or_default();
+                if now.as_os_str().is_empty() {
+                    a.doing.clone()
+                } else {
+                    let shown = v
+                        .layout
+                        .as_ref()
+                        .map_or_else(|| now.display().to_string(), |l| l.tilde(&now));
+                    format!("{} {shown}", a.doing.trim_end_matches('…'))
+                }
+            }
             (Some(r), _) => format!(
                 "Measuring · {} so far · {} files",
                 bytes(r.progress.bytes.load(Ordering::Relaxed) as f64),
@@ -574,7 +870,11 @@ impl Dashboard {
                         .items_center()
                         .gap(px(10.))
                         .min_w(px(0.))
-                        .child(kit::status(status, running.map(|_| SUCCESS), time))
+                        .child(kit::status(
+                            status,
+                            (running.is_some() || v.action.is_some()).then_some(SUCCESS),
+                            time,
+                        ))
                         .child(rescan),
                 ),
             )
@@ -589,14 +889,17 @@ impl Dashboard {
             .child(bar)
             .child(div().min_h(px(18.)).text_size(px(12.)).child(caption));
 
-        div().child(summary_card).child(
-            div()
-                .flex()
-                .items_start()
-                .gap(px(12.))
-                .child(self.disk_categories(summary, cx))
-                .child(self.disk_browser(summary, d.total, cx)),
-        )
+        div()
+            .child(summary_card)
+            .children(v.note.as_ref().map(|(text, error)| kit::note(text, *error)))
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(12.))
+                    .child(self.disk_categories(summary, cx))
+                    .child(self.disk_browser(summary, d.total, cx)),
+            )
     }
 
     fn disk_categories(&self, summary: Option<&Summary>, cx: &mut Context<Self>) -> Div {
@@ -772,7 +1075,11 @@ impl Dashboard {
             .filter(|(_, v, _)| matches!(v, Verdict::Junk | Verdict::Unused))
             .map(|(l, ..)| l.size)
             .sum();
-        if spare > 0 || v.junk {
+        let clear = (v.stack.is_empty()
+            && remove::clearable(cat)
+            && summary.is_some_and(|s| s.size(cat) > 0))
+        .then(|| self.clear_button(cat, cx));
+        if spare > 0 || v.junk || clear.is_some() {
             b = b.child(
                 div()
                     .flex()
@@ -794,15 +1101,18 @@ impl Dashboard {
                                 String::new()
                             }),
                     )
-                    .child(
-                        tool_button("junk", None, "Only junk and unused", v.junk).on_click(
-                            cx.listener(|d, _: &ClickEvent, _, cx| {
-                                d.pages.disk.junk = !d.pages.disk.junk;
-                                d.pages.disk.shown = SHOWN;
-                                cx.notify();
-                            }),
-                        ),
-                    ),
+                    .when(spare > 0 || v.junk, |el| {
+                        el.child(
+                            tool_button("junk", None, "Only junk and unused", v.junk).on_click(
+                                cx.listener(|d, _: &ClickEvent, _, cx| {
+                                    d.pages.disk.junk = !d.pages.disk.junk;
+                                    d.pages.disk.shown = SHOWN;
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                    })
+                    .children(clear),
             );
         } else {
             b = b.child(div().h(px(10.)));
@@ -957,9 +1267,17 @@ impl Dashboard {
                 }),
             ))
             .child(
-                cell(COLS[4]).child(icon_button(("disk-reveal", k), "files", true).on_click(
-                    cx.listener(move |_, _: &ClickEvent, _, cx| cx.open_with_system(&reveal)),
-                )),
+                cell(COLS[4])
+                    .relative()
+                    .gap(px(2.))
+                    .child(
+                        icon_button(("disk-reveal", k), "files", true)
+                            .tooltip(kit::tip("Show in the file manager"))
+                            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                                cx.open_with_system(&reveal)
+                            })),
+                    )
+                    .child(self.trash_button(k, line, cx)),
             );
         let mut lines = Vec::new();
         if !reason.is_empty() {
@@ -1028,6 +1346,136 @@ impl Dashboard {
                 lines.push(rich(parts));
             }
         }
-        row(main, lines)
+        let removing = v
+            .action
+            .as_ref()
+            .is_some_and(|a| a.key == line.path.to_string_lossy());
+        row(main, lines).when(removing, |el| el.opacity(0.45))
+    }
+
+    /// Move to Trash (or Delete for good in Caches and the Trash): the first press arms it, the second acts.
+    fn trash_button(&self, k: usize, line: &Line, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let v = &self.pages.disk;
+        let Some(cat) = v.category else {
+            return div().into_any_element();
+        };
+        let for_good = remove::deletes_for_good(cat);
+        let verb = if for_good {
+            "Delete for good"
+        } else {
+            "Move to Trash"
+        };
+        if let Some(why) = v.blocked(line, cat) {
+            return icon_button(("disk-trash-off", k), "trash", false)
+                .tooltip(kit::tip(why))
+                .into_any_element();
+        }
+        if v.busy() {
+            let why = if v.running.is_some() {
+                "Wait for the scan to finish."
+            } else {
+                "Wait for the current removal to finish."
+            };
+            return icon_button(("disk-trash-wait", k), "trash", false)
+                .tooltip(kit::tip(why))
+                .into_any_element();
+        }
+        let key = format!("trash:{}", line.path.display());
+        let path = line.path.clone();
+        let on_click = cx.listener({
+            let key = key.clone();
+            move |d, _: &ClickEvent, _, cx| {
+                if d.press(&key) {
+                    let line = d
+                        .pages
+                        .disk
+                        .lines()
+                        .0
+                        .into_iter()
+                        .find(|l| l.path == path && l.count == 0);
+                    if let Some(l) = line {
+                        d.pages.disk.remove(&l, cat);
+                    }
+                }
+                cx.notify();
+            }
+        });
+        if self.armed(&key) {
+            // The confirm button covers the right of the row instead of pushing the columns over.
+            // An opaque backing, so the tinted button does not show the icons under it.
+            div()
+                .absolute()
+                .right_0()
+                .rounded(px(8.))
+                .bg(color(gtop_core::ramp::theme::CARD))
+                .child(
+                    kit::armed(tool_button(
+                        ("disk-trash", k),
+                        None,
+                        format!("{verb}?"),
+                        false,
+                    ))
+                    .on_click(on_click),
+                )
+                .into_any_element()
+        } else {
+            icon_button(("disk-trash", k), "trash", true)
+                .tooltip(kit::tip(verb))
+                .on_click(on_click)
+                .into_any_element()
+        }
+    }
+
+    /// "Clear all caches" or "Empty the Trash", armed by the first press.
+    fn clear_button(&self, cat: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let v = &self.pages.disk;
+        let key = format!("clear:{cat}");
+        let trash = cat == TRASH;
+        let lower = CATEGORIES[cat].name.to_lowercase();
+        if v.action.as_ref().is_some_and(|a| a.key == key) {
+            return tool_button(
+                "disk-clear",
+                None,
+                if trash { "Emptying…" } else { "Clearing…" },
+                false,
+            )
+            .opacity(0.64)
+            .into_any_element();
+        }
+        if v.busy() {
+            return tool_button(
+                "disk-clear",
+                None,
+                if trash {
+                    "Empty the Trash".to_string()
+                } else {
+                    format!("Clear all {lower}")
+                },
+                false,
+            )
+            .opacity(0.64)
+            .tooltip(kit::tip("Wait for the scan or removal to finish."))
+            .into_any_element();
+        }
+        let armed = self.armed(&key);
+        let label = match (armed, trash) {
+            (true, true) => "Empty the Trash for good?".to_string(),
+            (true, false) => format!("Delete all {lower} for good?"),
+            (false, true) => "Empty the Trash".to_string(),
+            (false, false) => format!("Clear all {lower}"),
+        };
+        let b = tool_button("disk-clear", None, label, false).on_click(cx.listener(
+            move |d, _: &ClickEvent, _, cx| {
+                if d.press(&format!("clear:{cat}")) {
+                    d.pages.disk.clear(cat);
+                }
+                cx.notify();
+            },
+        ));
+        if armed {
+            kit::armed(b).into_any_element()
+        } else {
+            b.text_color(color(kit::ERROR_FG)).into_any_element()
+        }
     }
 }
