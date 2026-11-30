@@ -58,6 +58,11 @@ pub fn per_cpu_temperatures(_threads: usize) -> Vec<Option<f32>> {
     Vec::new()
 }
 
+/// Fan speeds are Linux-only for now.
+pub fn fans() -> Vec<crate::sampler::Fan> {
+    Vec::new()
+}
+
 pub fn nvidia_sleeping() -> bool {
     false
 }

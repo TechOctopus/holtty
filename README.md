@@ -76,10 +76,11 @@ the rest. Anything a platform cannot report is shown as "—" and never guessed.
 | Memory used / available / free / swap | ✓ | ✓ | ✓ |
 | Cached | file-backed + purgeable | `Cached + SReclaimable` | system file cache |
 | Memory fill split by kind | App, Wired, Compressed | Apps, Files in RAM, Kernel | plain ramp |
-| GPU load, VRAM | Apple GPU load (shared memory, no VRAM) | NVIDIA (NVML), AMD | D3DKMT counters |
+| GPU load, VRAM | Apple GPU load (shared memory, no VRAM) | NVIDIA (NVML), AMD, Raspberry Pi V3D (`gpu_stats`, shared memory) | D3DKMT counters |
 | GPU temperature | ✓ (SMC) | NVIDIA | NVIDIA |
-| Hottest sensor | CPU die (SMC) | ✓ (hwmon) | often needs admin (WMI) |
+| Headline temperature | CPU die (SMC) | CPU sensor (coretemp, k10temp, `cpu_thermal`), else the hottest hwmon sensor | often needs admin (WMI) |
 | Per-CPU temperature | — (sensor list instead) | Intel coretemp | — (sensor list instead) |
+| Fans | — | hwmon `fanN_input` (rpm, PWM duty) | — |
 | Storage | Data volume | volume holding `$HOME` | system drive |
 | Network | `en*` adapters | adapters backed by a device | adapters with a hardware address, filters/VPNs/Hyper-V excluded |
 

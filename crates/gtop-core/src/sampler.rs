@@ -131,6 +131,9 @@ pub struct Gpu {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Temperature {
+    /// The CPU package or die, °C, where a sensor is known to be it.
+    pub cpu: Option<f32>,
+    pub cpu_label: Option<String>,
     /// The hottest sensor, °C.
     pub hottest: Option<f32>,
     pub hottest_label: Option<String>,
@@ -138,6 +141,37 @@ pub struct Temperature {
     pub per_cpu: Vec<Option<f32>>,
     /// The hottest sensors otherwise, hottest first.
     pub sensors: Vec<Sensor>,
+    /// Fans with a speed sensor (Linux).
+    pub fans: Vec<Fan>,
+}
+
+impl Temperature {
+    /// What the card leads with and graphs: the CPU, else the hottest sensor.
+    pub fn headline(&self) -> Option<f32> {
+        self.cpu.or(self.hottest)
+    }
+
+    pub fn headline_label(&self) -> Option<&str> {
+        match self.cpu {
+            Some(_) => self.cpu_label.as_deref(),
+            None => self.hottest_label.as_deref(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Fan {
+    pub label: String,
+    pub rpm: u32,
+    /// The PWM duty the fan is driven at, 0–100, where the same chip drives it.
+    pub duty: Option<f32>,
+}
+
+impl Fan {
+    /// Stopped on purpose (driven at 0%), as opposed to a fan that should spin but reads 0 rpm.
+    pub fn off(&self) -> bool {
+        self.rpm == 0 && self.duty == Some(0.0)
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -173,6 +207,7 @@ pub struct Sampler {
     disks: Option<Disks>,
     components: Option<Components>,
     gpus: Option<Gpus>,
+    soc_gpu: platform::SocGpu,
     thermal: platform::Thermal,
     #[cfg(all(feature = "nvidia", any(target_os = "linux", target_os = "windows")))]
     /// Loaded on first use; `Some(None)` once loading failed, so it is not retried every second.
@@ -198,6 +233,7 @@ impl Sampler {
             components: Components::new_with_refreshed_list().ok(),
             // Listed on the first sample, so a sleeping GPU is not woken here.
             gpus: Gpus::new().ok(),
+            soc_gpu: platform::SocGpu::new(),
             thermal: platform::Thermal::new(),
             #[cfg(all(feature = "nvidia", any(target_os = "linux", target_os = "windows")))]
             nvml: None,
@@ -336,6 +372,10 @@ impl Sampler {
                 sleeping: false,
             })
             .collect();
+        // A GPU sysinfo does not list (the Raspberry Pi's).
+        if list.is_empty() {
+            list.extend(self.soc_gpu.read());
+        }
         // Discrete first: the one with its own memory, else the first.
         list.sort_by_key(|g| std::cmp::Reverse(g.vram_total.unwrap_or(0)));
         #[cfg(all(feature = "nvidia", any(target_os = "linux", target_os = "windows")))]
@@ -388,13 +428,22 @@ impl Sampler {
         sensors.dedup_by(|a, b| a.label == b.label);
         let hottest = sensors.first().map(|s| s.celsius);
         let hottest_label = sensors.first().map(|s| s.label.clone());
+        // Hottest first, so of equally good CPU sensors the hottest wins.
+        let cpu = sensors
+            .iter()
+            .filter_map(|s| cpu_sensor_rank(&s.label).map(|rank| (rank, s)))
+            .min_by_key(|(rank, _)| *rank)
+            .map(|(_, s)| s.clone());
         let per_cpu = platform::per_cpu_temperatures(threads);
         sensors.truncate(8);
         Temperature {
+            cpu: cpu.as_ref().map(|s| s.celsius),
+            cpu_label: cpu.map(|s| s.label),
             hottest,
             hottest_label,
             per_cpu,
             sensors,
+            fans: platform::fans(),
         }
     }
 
@@ -448,6 +497,28 @@ impl Sampler {
     }
 }
 
+/// How surely a sensor is the CPU package or die, best first; `None` for other sensors (chipset, NVMe, Wi-Fi,
+/// the Raspberry Pi 5's RP1 I/O chip), which can run hotter than the CPU but are not what the card leads with.
+fn cpu_sensor_rank(label: &str) -> Option<u8> {
+    let l = label.to_ascii_lowercase();
+    let starts = |prefixes: &[&str]| prefixes.iter().any(|p| l.starts_with(p));
+    if l == "cpu" {
+        // The Mac's SMC reading.
+        Some(0)
+    } else if starts(&["coretemp package", "k10temp tdie", "zenpower tdie"]) {
+        Some(1)
+    } else if starts(&["k10temp tctl", "zenpower tctl"]) {
+        Some(2)
+    } else if starts(&["cpu_thermal", "cpu-thermal", "soc_thermal", "soc-thermal"]) {
+        // Arm boards, the Raspberry Pi among them: the SoC sensor.
+        Some(3)
+    } else if l.starts_with("coretemp core") {
+        Some(4)
+    } else {
+        None
+    }
+}
+
 /// "NVIDIA Corporation GP107M [GeForce GTX 1050 Mobile]" → "GeForce GTX 1050 Mobile".
 fn short_gpu_name(model: &str, vendor: Option<&str>) -> String {
     let inner = match (model.find('['), model.rfind(']')) {
@@ -486,6 +557,22 @@ mod tests {
             short_gpu_name("NVIDIA GeForce RTX 4070", Some("NVIDIA")),
             "GeForce RTX 4070"
         );
+    }
+
+    #[test]
+    fn picks_the_cpu_sensor() {
+        for (label, rank) in [
+            ("CPU", Some(0)),
+            ("coretemp Package id 0", Some(1)),
+            ("k10temp Tctl", Some(2)),
+            ("cpu_thermal temp1", Some(3)),
+            ("coretemp Core 2", Some(4)),
+            ("rp1_adc temp1", None),
+            ("nvme Composite", None),
+            ("GPU", None),
+        ] {
+            assert_eq!(cpu_sensor_rank(label), rank, "{label}");
+        }
     }
 
     #[test]

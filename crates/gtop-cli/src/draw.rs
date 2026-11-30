@@ -85,6 +85,17 @@ pub fn meter(buf: &mut Buffer, area: Rect, percent: Option<f64>, stops: Ramp) {
     }
 }
 
+/// `s` cut to `w` cells with an ellipsis when it is longer.
+pub fn ellipsize(s: &str, w: usize) -> String {
+    if s.chars().count() <= w {
+        s.to_string()
+    } else if w == 0 {
+        String::new()
+    } else {
+        s.chars().take(w - 1).chain(std::iter::once('…')).collect()
+    }
+}
+
 /// Text clipped to the area's width.
 pub fn text(buf: &mut Buffer, x: u16, y: u16, max_w: u16, s: &str, style: Style) -> u16 {
     if max_w == 0 {

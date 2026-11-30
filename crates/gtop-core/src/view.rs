@@ -59,6 +59,8 @@ pub struct Temperature {
     pub chips: Vec<Chip>,
     /// 4 for per-CPU chips, 2 for named sensors.
     pub chip_columns: usize,
+    /// Fan speeds.
+    pub rows: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug)]
@@ -224,7 +226,12 @@ fn gpu(s: &Snapshot) -> Gpu {
         }),
         _ => None,
     };
-    if vram.is_none() && g.vendor.as_deref().is_some_and(|v| v.contains("Apple")) {
+    // Apple Silicon and the Raspberry Pi's VideoCore have no memory of their own.
+    if vram.is_none()
+        && g.vendor
+            .as_deref()
+            .is_some_and(|v| v.contains("Apple") || v.contains("Broadcom"))
+    {
         rows.push(("Memory".into(), "Shared with the CPU".into()));
     }
     if g.sleeping {
@@ -244,10 +251,25 @@ fn gpu(s: &Snapshot) -> Gpu {
     }
 }
 
-/// "coretemp Package id 0" → "Package id 0", "nvme Composite WD..." → "nvme Composite".
+/// "coretemp Package id 0" → "Package id 0", "nvme Composite WD..." → "nvme Composite WD",
+/// "acpitz temp1" → "acpitz", "cpu_thermal temp1" → "CPU", "rp1_adc temp1" → "RP1 I/O".
 fn sensor_label(label: &str) -> String {
     let l = label.strip_prefix("coretemp ").unwrap_or(label);
-    l.split_whitespace().take(3).collect::<Vec<_>>().join(" ")
+    let mut words: Vec<&str> = l.split_whitespace().collect();
+    // hwmon names inputs without a label "temp1", "temp2"…; the chip's name says more on its own.
+    let numbered = |w: &&str| {
+        w.strip_prefix("temp")
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    if words.len() > 1 && words.last().is_some_and(numbered) {
+        words.pop();
+    }
+    match words.as_slice() {
+        ["cpu_thermal" | "cpu-thermal"] => "CPU".into(),
+        // The Raspberry Pi 5's I/O controller.
+        ["rp1_adc"] => "RP1 I/O".into(),
+        _ => words.into_iter().take(3).collect::<Vec<_>>().join(" "),
+    }
 }
 
 fn temperature(s: &Snapshot) -> Temperature {
@@ -265,10 +287,12 @@ fn temperature(s: &Snapshot) -> Temperature {
             .collect();
         ("Per CPU", chips, 4)
     } else {
+        // The sensors other than the one the card leads with.
+        let lead = t.headline_label();
         let chips = t
             .sensors
             .iter()
-            .skip(1)
+            .filter(|x| Some(x.label.as_str()) != lead)
             .take(6)
             .map(|x| Chip {
                 label: sensor_label(&x.label),
@@ -278,14 +302,39 @@ fn temperature(s: &Snapshot) -> Temperature {
             .collect();
         ("Sensors", chips, 2)
     };
-    Temperature {
-        meta: t.hottest_label.as_deref().map_or("No sensors".into(), |l| {
+    let several = t.fans.len() > 1;
+    let rows = t
+        .fans
+        .iter()
+        .take(3)
+        .map(|f| {
+            let label = if several {
+                f.label.clone()
+            } else {
+                "Fan".into()
+            };
+            let value = match f.duty {
+                _ if f.off() => "Off".into(),
+                Some(d) => format!("{} rpm · {d:.0}%", f.rpm),
+                None => format!("{} rpm", f.rpm),
+            };
+            (label, value)
+        })
+        .collect();
+    let meta = if t.cpu.is_some() {
+        "CPU".into()
+    } else {
+        t.hottest_label.as_deref().map_or("No sensors".into(), |l| {
             format!("Hottest: {}", sensor_label(l))
-        }),
-        value: t.hottest.map_or("—".into(), |v| format!("{v:.0}")),
+        })
+    };
+    Temperature {
+        meta,
+        value: t.headline().map_or("—".into(), |v| format!("{v:.0}")),
         chips_title: chips_title.into(),
         chips,
         chip_columns,
+        rows,
     }
 }
 
@@ -368,5 +417,9 @@ mod tests {
             "nvme Composite WDC"
         );
         assert_eq!(sensor_label("PMU tdie1"), "PMU tdie1");
+        assert_eq!(sensor_label("acpitz temp1"), "acpitz");
+        assert_eq!(sensor_label("cpu_thermal temp1"), "CPU");
+        assert_eq!(sensor_label("rp1_adc temp1"), "RP1 I/O");
+        assert_eq!(sensor_label("temp1"), "temp1");
     }
 }

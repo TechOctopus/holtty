@@ -92,16 +92,9 @@ pub fn draw(f: &mut Frame, snap: Option<&Snapshot>, history: &History, time: f32
 
 /// A card's frame; returns the inner area.
 fn card(buf: &mut Buffer, area: Rect, title: &str, meta: &str) -> Rect {
-    // The subtitle gives way to the title: cut it with an ellipsis when the card is narrow.
-    let room = (area.width as usize).saturating_sub(title.chars().count() + 8);
-    let meta: String = if meta.chars().count() > room {
-        meta.chars()
-            .take(room.saturating_sub(1))
-            .chain(std::iter::once('…'))
-            .collect()
-    } else {
-        meta.to_string()
-    };
+    // The subtitle gives way to the title. Two borders, a space each side of both titles and one between.
+    let room = (area.width as usize).saturating_sub(title.chars().count() + 7);
+    let meta = fit_meta(meta, room);
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(fg(theme::BORDER))
@@ -114,6 +107,17 @@ fn card(buf: &mut Buffer, area: Rect, title: &str, meta: &str) -> Rect {
     });
     block.render(area, buf);
     inner
+}
+
+/// A subtitle such as "Cortex-A76 · 4 cores · 1.5 GHz" in `room` cells: whole parts are dropped from the
+/// end, so it never stops mid-word, and only a first part that is too long on its own gets an ellipsis.
+fn fit_meta(meta: &str, room: usize) -> String {
+    let parts: Vec<&str> = meta.split(" · ").collect();
+    (1..=parts.len())
+        .rev()
+        .map(|n| parts[..n].join(" · "))
+        .find(|m| m.chars().count() <= room)
+        .unwrap_or_else(|| draw::ellipsize(parts[0], room))
 }
 
 /// Split a card's inner area into the value line, the graph, its caption and `details` lines below.
@@ -341,12 +345,13 @@ fn chips(buf: &mut Buffer, area: Rect, y: u16, chips: &[Chip], columns: usize) {
         let chip = |s: Style| s.bg(draw::color(theme::CHIP));
         let vw = c.value.chars().count() as u16;
         // The value wins; the label keeps a space before it.
+        let lw = r.width.saturating_sub(vw + 3);
         draw::text(
             buf,
             r.x + 1,
             y,
-            r.width.saturating_sub(vw + 3),
-            &c.label,
+            lw,
+            &draw::ellipsize(&c.label, lw as usize),
             chip(muted()),
         );
         if vw + 2 < r.width {
@@ -372,7 +377,8 @@ fn temperature(buf: &mut Buffer, area: Rect, cards: &Cards, ctx: &Ctx) {
         columns /= 2;
     }
     let chip_rows = t.chips.len().div_ceil(columns) as u16;
-    let (vy, g, cy, rest) = sections(inner, chip_rows + 1);
+    let chip_lines = if t.chips.is_empty() { 0 } else { chip_rows + 1 };
+    let (vy, g, cy, rest) = sections(inner, chip_lines + t.rows.len() as u16);
     draw::value(buf, inner, vy, &t.value, "°C");
     graph(
         buf,
@@ -386,6 +392,7 @@ fn temperature(buf: &mut Buffer, area: Rect, cards: &Cards, ctx: &Ctx) {
         draw::text(buf, rest.x, rest.y, rest.width, &t.chips_title, muted());
         chips(buf, rest, rest.y + 1, &t.chips, columns);
     }
+    kvs(buf, rest, rest.y + chip_lines, &t.rows);
 }
 
 fn storage(buf: &mut Buffer, area: Rect, cards: &Cards, ctx: &Ctx) {

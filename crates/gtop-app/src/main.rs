@@ -264,6 +264,15 @@ fn temp_card(cards: &Cards, graph: Graph) -> gpui::Div {
                 .child(chips(&t.chips, t.chip_columns)),
         );
     }
+    if !t.rows.is_empty() {
+        c = c.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .children(t.rows.iter().map(|(k, v)| kv(k, v))),
+        );
+    }
     c
 }
 

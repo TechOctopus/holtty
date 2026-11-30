@@ -32,7 +32,7 @@ impl From<&Snapshot> for Point {
             cpu: s.cpu.usage,
             mem: s.memory.used_percent(),
             gpu: s.gpu.as_ref().and_then(|g| g.usage),
-            temp: s.temperature.hottest,
+            temp: s.temperature.headline(),
             rx: s.network.rx_rate,
             tx: s.network.tx_rate,
         }

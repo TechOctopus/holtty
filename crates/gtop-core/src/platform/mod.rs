@@ -1,6 +1,6 @@
 //! The few readings sysinfo does not cover, per platform. Each module offers the same functions.
 
-use crate::sampler::MemoryPart;
+use crate::sampler::{Gpu, MemoryPart};
 
 pub struct MemoryExtra {
     pub cached: Option<u64>,
@@ -40,6 +40,29 @@ impl Thermal {
     }
 }
 
+/// A GPU sysinfo does not list, read from the kernel: the Raspberry Pi's V3D on Linux.
+pub struct SocGpu {
+    #[cfg(target_os = "linux")]
+    v3d: Option<linux::V3d>,
+}
+
+impl SocGpu {
+    pub fn new() -> Self {
+        SocGpu {
+            #[cfg(target_os = "linux")]
+            v3d: linux::V3d::open(),
+        }
+    }
+
+    pub fn read(&mut self) -> Option<Gpu> {
+        #[cfg(target_os = "linux")]
+        if let Some(v3d) = self.v3d.as_mut() {
+            return Some(v3d.read());
+        }
+        None
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
@@ -65,6 +88,9 @@ mod other {
         }
     }
     pub fn per_cpu_temperatures(_threads: usize) -> Vec<Option<f32>> {
+        Vec::new()
+    }
+    pub fn fans() -> Vec<crate::sampler::Fan> {
         Vec::new()
     }
     pub fn nvidia_sleeping() -> bool {

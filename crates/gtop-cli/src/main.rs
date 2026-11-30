@@ -224,13 +224,20 @@ fn summary(s: &Snapshot) -> String {
             let _ = writeln!(out, "GPU          —");
         }
     }
+    let t = &s.temperature;
+    let fans: String = t
+        .fans
+        .iter()
+        .map(|f| match f.off() {
+            true => format!(" · {} off", f.label),
+            false => format!(" · {} {} rpm", f.label, f.rpm),
+        })
+        .collect();
     let _ = writeln!(
         out,
-        "Temperature  {}{}",
-        opt(s.temperature.hottest, "°C"),
-        s.temperature
-            .hottest_label
-            .as_ref()
+        "Temperature  {}{}{fans}",
+        opt(t.headline(), "°C"),
+        t.headline_label()
             .map_or(String::new(), |l| format!(" ({l})"))
     );
     if let Some(d) = &s.disk {
