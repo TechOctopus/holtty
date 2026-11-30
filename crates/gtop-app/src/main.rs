@@ -3,6 +3,7 @@
 mod dots;
 mod icons;
 mod pages;
+mod stats;
 mod widgets;
 
 use std::sync::mpsc::{self, Receiver};
@@ -21,6 +22,7 @@ use gtop_core::{History, Point, Sampler, Snapshot};
 
 use crate::dots::{Fill, Graph, Series};
 use crate::pages::{Page, Pages};
+use crate::stats::Stats;
 use crate::widgets::{alpha, caption, card, chips, color, kv, meter_row, value};
 
 /// Frames per second for the twinkle; the readings themselves come once a second.
@@ -39,6 +41,8 @@ struct Dashboard {
     pages: Pages,
     focus: FocusHandle,
     cores: f32,
+    /// The overlay with what gtop itself costs.
+    stats: Stats,
 }
 
 impl Dashboard {
@@ -66,7 +70,7 @@ impl Dashboard {
             loop {
                 Timer::after(FRAME).await;
                 let alive = this.update(cx, |d, cx| {
-                    let mut fresh = d.poll_pages();
+                    let mut fresh = d.poll_pages() | d.stats.poll();
                     while let Ok(snap) = d.readings.try_recv() {
                         d.history.push(Point::from(&snap));
                         d.last = Some(snap);
@@ -92,6 +96,7 @@ impl Dashboard {
             pages: Pages::default(),
             focus: cx.focus_handle(),
             cores: thread::available_parallelism().map_or(1, |n| n.get()) as f32,
+            stats: Stats::new(),
         }
     }
 }
@@ -99,11 +104,18 @@ impl Dashboard {
 impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.active = window.is_window_active();
+        let building = Instant::now();
+        self.stats.begin();
         let root = div()
             .relative()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|d, ev: &KeyDownEvent, _, cx| {
                 let k = &ev.keystroke;
+                if k.key == "f12" {
+                    d.stats.shown = !d.stats.shown;
+                    cx.notify();
+                    return;
+                }
                 let command = k.modifiers.control || k.modifiers.platform || k.modifiers.alt;
                 if d.on_page_key(&k.key, k.key_char.as_deref(), command) {
                     cx.notify();
@@ -199,7 +211,9 @@ impl Render for Dashboard {
                 .child(row().child(gpu).child(temp))
                 .child(row().child(storage.flex_1()).child(network.flex_1()))
         };
-        root.children(overlay)
+        let stats = self.stats.element((1000 / FRAME.as_millis()) as u32);
+        self.stats.frame(building.elapsed());
+        root.children(overlay).children(stats)
     }
 }
 

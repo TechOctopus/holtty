@@ -580,6 +580,59 @@ impl Processes {
     }
 }
 
+/// What gtop itself takes from the machine right now, for its stats overlay.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Own {
+    /// Share of one core, 0–100 per core in use (like top): 150 is one and a half cores.
+    pub cpu: f32,
+    /// Share of the whole machine, 0–100.
+    pub machine: f32,
+    /// Resident memory, bytes.
+    pub memory: u64,
+    /// 0 when the platform does not say.
+    pub threads: u32,
+}
+
+/// Reads gtop's own process only, which is cheap enough to do every second on any thread.
+pub struct OwnUsage {
+    sys: System,
+    pid: Pid,
+    cores: f32,
+}
+
+impl OwnUsage {
+    pub fn new() -> Option<Self> {
+        let mut own = OwnUsage {
+            sys: System::new().ok()?,
+            pid: Pid::from_u32(std::process::id()),
+            cores: std::thread::available_parallelism().map_or(1, |n| n.get()) as f32,
+        };
+        own.refresh();
+        Some(own)
+    }
+
+    fn refresh(&mut self) {
+        self.sys.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[self.pid]),
+            true,
+            ProcessRefreshKind::nothing().with_cpu().with_memory(),
+        );
+    }
+
+    /// CPU use is measured since the previous call.
+    pub fn read(&mut self) -> Option<Own> {
+        self.refresh();
+        let p = self.sys.process(self.pid)?;
+        let cpu = p.cpu_usage();
+        Some(Own {
+            cpu,
+            machine: (cpu / self.cores).clamp(0.0, 100.0),
+            memory: p.memory(),
+            threads: Extra::read(self.pid.as_u32()).threads,
+        })
+    }
+}
+
 /// What Linux tells about a process beyond sysinfo.
 #[derive(Default)]
 struct Extra {
@@ -968,6 +1021,26 @@ mod tests {
                 .as_deref(),
             Some("t3code.service")
         );
+    }
+
+    #[test]
+    fn reads_its_own_usage() {
+        let spin = |ms| {
+            let t = std::time::Instant::now();
+            while t.elapsed() < std::time::Duration::from_millis(ms) {
+                std::hint::black_box(t.elapsed());
+            }
+        };
+        // sysinfo leaves the first interval out while a process has no CPU time yet, as a new test has.
+        spin(50);
+        let mut own = OwnUsage::new().unwrap();
+        spin(300);
+        let u = own.read().unwrap();
+        assert!(u.memory > 0, "{u:?}");
+        assert!(u.cpu > 1.0 && u.machine <= 100.0, "{u:?}");
+        if cfg!(target_os = "linux") {
+            assert!(u.threads >= 1);
+        }
     }
 
     #[test]

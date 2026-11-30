@@ -21,7 +21,8 @@ storage and network. In the app, clicking a card opens a page:
   with labels for what is probably junk, where the space inside a folder really is, and buttons to move
   things to the Trash or clear caches. Folders the system needs are never touched.
 
-Esc closes a page; Backspace goes up a folder.
+Esc closes a page; Backspace goes up a folder. F12 shows or hides a small overlay with what the app
+itself costs: frames per second, time per frame, and its own CPU, memory and threads.
 
 ## Run
 
