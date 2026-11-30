@@ -1037,7 +1037,11 @@ mod tests {
         spin(300);
         let u = own.read().unwrap();
         assert!(u.memory > 0, "{u:?}");
-        assert!(u.cpu > 1.0 && u.machine <= 100.0, "{u:?}");
+        assert!(u.cpu >= 0.0 && u.machine <= 100.0, "{u:?}");
+        // On Windows sysinfo's process CPU over a short interval reads far lower than the time spent.
+        if !cfg!(target_os = "windows") {
+            assert!(u.cpu > 1.0, "{u:?}");
+        }
         if cfg!(target_os = "linux") {
             assert!(u.threads >= 1);
         }
