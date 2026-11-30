@@ -7,6 +7,8 @@ default-members = ["crates/gtop-core", "crates/gtop-cli"]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
+license = "MIT"
+repository = "https://github.com/TechOctopus/gtop"
 
 
 [workspace.dependencies]

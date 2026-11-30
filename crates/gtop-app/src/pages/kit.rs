@@ -1,4 +1,4 @@
-//! The pieces the pages are built from, after the Brainhome dashboard's page styles (dark theme): cards,
+//! The pieces the pages are built from (dark theme): cards,
 //! the headline, tool and icon buttons, tags, round-dot meters, list rows and their extra lines.
 
 use gpui::{
@@ -57,7 +57,7 @@ pub fn status(text: impl Into<SharedString>, live: Option<Rgb>, time: f32) -> Di
         .text_size(px(12.))
         .text_color(muted())
         .when_some(live, |el, tone| {
-            // Long holds with stepped ramps, like the dashboard's status pulse.
+            // Long holds with stepped ramps rather than a smooth loop.
             let phase = (time / 2.0).fract();
             let a = if phase < 0.4 || phase >= 0.95 {
                 1.0
@@ -389,7 +389,7 @@ pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut gpui::App
     move |_, cx| cx.new(|_| Tip(text.clone())).into()
 }
 
-/// A byte count the way the dashboard's lists show it.
+/// A share as a whole percentage: "18%".
 pub fn share(part: f64, whole: f64) -> String {
     if whole > 0.0 {
         format!("{}%", (100.0 * part / whole).round())

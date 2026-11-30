@@ -1,5 +1,4 @@
-//! The drives the Disk page can switch between, after fix-storage's drive list (as on the Brainhome
-//! dashboard): the drive holding your home folder first, then other drives with files on them, Windows
+//! The drives the Disk page can switch between, after fix-storage's drive list: the drive holding your home folder first, then other drives with files on them, Windows
 //! partitions and other Linux installs (look only), and boot partitions (look only). Network, memory and
 //! container filesystems are left out.
 

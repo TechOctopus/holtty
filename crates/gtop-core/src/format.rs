@@ -1,4 +1,4 @@
-//! Human-readable numbers, in binary units (KiB, MiB, GiB) as on the original dashboard.
+//! Human-readable numbers, in binary units (KiB, MiB, GiB).
 
 /// `1536` → `"2 KiB"`, `9.09 GiB` → `"9.09 GiB"`: no decimals below MiB, two below 10, else one.
 pub fn bytes(value: f64) -> String {
@@ -65,7 +65,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn formats_like_the_dashboard() {
+    fn formats_bytes_and_rates() {
         assert_eq!(bytes(0.0), "0 B");
         assert_eq!(bytes(1536.0), "2 KiB");
         assert_eq!(bytes(188.1 * 1024.0 * 1024.0), "188.1 MiB");

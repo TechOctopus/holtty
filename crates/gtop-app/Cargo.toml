@@ -1,11 +1,12 @@
 [package]
 name = "gtop-app"
 description = "gtop desktop app (GPUI)"
-license = "MIT"
 publish = false
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [[bin]]
 name = "gtop-app"

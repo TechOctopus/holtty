@@ -1,5 +1,4 @@
-//! The Disk page, opened from the Storage card: what fills the drive, after fix-storage as on the Brainhome
-//! dashboard. A dot bar of the disk by category, the categories, and a folder browser with labels (junk,
+//! The Disk page, opened from the Storage card: what fills the drive, after fix-storage. A dot bar of the disk by category, the categories, and a folder browser with labels (junk,
 //! unused, system), ages and "mostly in …". Things can be moved to the Trash, and caches and the Trash
 //! cleared, with two clicks; `remove` checks every request against fix-storage's rules again. The last scan
 //! is saved, so the page and the Storage card open with results instead of a wait; Rescan measures again.
@@ -924,7 +923,7 @@ impl Dashboard {
                 cx.notify();
             },
         ));
-        // One button per drive, as on the dashboard; none when there is only one.
+        // One button per drive; none when there is only one.
         let drive_buttons =
             div()
                 .flex()

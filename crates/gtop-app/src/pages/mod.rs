@@ -1,4 +1,4 @@
-//! The pages a card opens in a dialog over the dashboard, built like the Brainhome dashboard's: Processes (the
+//! The pages a card opens in a dialog over the dashboard: Processes (the
 //! CPU card), Memory (what holds the RAM and swap) and Disk (what fills the drive, by category). Your own
 //! processes and apps can be quit with two clicks, and force quit if they do not quit within 5 seconds.
 

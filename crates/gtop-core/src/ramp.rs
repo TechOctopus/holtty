@@ -1,5 +1,5 @@
 //! Colors. Every statistic has its own ramp after a familiar reference, so a dot's color says what its
-//! value means (taken from the Brainhome dashboard's dark theme):
+//! value means:
 //!
 //! - `CPU`: green, yellow, red, btop's default CPU gradient
 //! - `TEMP`: blue (cold) through sky and yellow to red (hot), in °C

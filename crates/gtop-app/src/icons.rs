@@ -1,10 +1,10 @@
-//! The line icons the pages use, the same shapes as the Brainhome dashboard's, drawn by GPUI as tinted SVGs.
+//! The line icons the pages use, drawn by GPUI as tinted SVGs.
 
 use std::borrow::Cow;
 
 use gpui::{AssetSource, Hsla, SharedString, Svg, prelude::*, px, svg};
 
-/// Icon bodies on a 24 × 24 grid, stroked like the dashboard's (1.75 px, round ends).
+/// Icon bodies on a 24 × 24 grid, stroked 1.75 px with round ends.
 const ICONS: [(&str, &str); 12] = [
     (
         "folder",

@@ -11,7 +11,7 @@ use gtop_core::{Point, bucket};
 
 use crate::widgets::alpha;
 
-/// Grid pitch in pixels, as on the web dashboard.
+/// Grid pitch in pixels.
 const CELL: f32 = 9.0;
 
 /// One time series for a graph.

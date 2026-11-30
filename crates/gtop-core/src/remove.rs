@@ -1,5 +1,5 @@
-//! Removing what fills the disk, with fix-storage's rules (github.com/govijr/fix-storage, MIT) as on the
-//! Brainhome dashboard: things go to the Trash, where they can be put back, except caches and what is already
+//! Removing what fills the disk, with fix-storage's rules (github.com/govijr/fix-storage, MIT): things go to
+//! the Trash, where they can be put back, except caches and what is already
 //! in the Trash, which are deleted for good. Folders the system or your account needs, anything a package
 //! manager owns and anything outside the folders the scan looks at are never removed. Every removal is
 //! checked again here, whatever the page asked for.

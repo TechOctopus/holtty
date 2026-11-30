@@ -19,7 +19,7 @@ pub struct Meter {
 pub struct Chip {
     pub label: String,
     pub value: String,
-    /// The reading, for its color on the temperature ramp (as the Brainhome dashboard colors its chips).
+    /// The reading, for its color on the temperature ramp.
     pub celsius: Option<f32>,
 }
 

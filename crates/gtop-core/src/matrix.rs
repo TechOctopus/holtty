@@ -4,7 +4,7 @@
 //! A graph has one column of dots per time slice; a fill has one dot per equal share of the disk or memory,
 //! lit column by column from the left, bottom to top. Lit dots are drawn at two brightnesses with a few bright
 //! sparks that twinkle; unlit dots are barely there, and columns without samples fainter still, so a gap is not
-//! read as zero. (Look borrowed from github.com/govijr/fix-storage via the Brainhome dashboard.)
+//! read as zero. (The look is borrowed from github.com/govijr/fix-storage.)
 
 use crate::ramp::{self, Ramp, Rgb};
 

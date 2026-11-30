@@ -1,10 +1,11 @@
 [package]
 name = "gtop-cli"
 description = "gtop: a dot-matrix system monitor for the terminal"
-license = "MIT"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [[bin]]
 name = "gtop"

@@ -1,7 +1,7 @@
 //! What runs on the machine, for the Processes page (opened from the CPU card) and the Memory page: every
 //! process with its share of the CPU, the memory it keeps for itself and what of it is in swap, grouped the way
-//! the system already groups them (on Linux one group per service, app scope, login session or container,
-//! as the Brainhome dashboard does; elsewhere per app). Your own processes can be quit; gtop itself and what
+//! the system already groups them (on Linux one group per service, app scope, login session or container;
+//! elsewhere per app). Your own processes can be quit; gtop itself and what
 //! started it are left alone.
 
 use std::collections::{HashMap, HashSet};
@@ -817,7 +817,7 @@ fn interpreter(program: &str) -> bool {
         .is_some_and(|v| v.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
 }
 
-/// A readable name, as the Brainhome dashboard gives it: the program ("firefox"), or for an interpreter the
+/// A readable name: the program ("firefox"), or for an interpreter the
 /// program and its script ("node server.js", "python3 bot.py", "node vite" for a package's script).
 fn label(argv: &[String], comm: &str) -> String {
     // A process that rewrote its title has one argument with spaces in it.

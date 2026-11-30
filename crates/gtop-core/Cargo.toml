@@ -1,10 +1,11 @@
 [package]
 name = "gtop-core"
 description = "Cross-platform system sampling, history and dot-matrix layout shared by the gtop CLI and app"
-license = "MIT"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [features]
 default = ["nvidia"]
