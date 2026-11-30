@@ -4,16 +4,19 @@ mod dots;
 mod icons;
 mod pages;
 mod stats;
+mod titlebar;
 mod widgets;
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use gpui::{
     App, Application, Bounds, ClickEvent, Context, FocusHandle, IntoElement, KeyDownEvent, Render,
-    Stateful, Timer, TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px,
-    size,
+    Stateful, Timer, TitlebarOptions, Window, WindowBounds, WindowDecorations, WindowOptions, div,
+    point, prelude::*, px, size,
 };
 use gtop_core::matrix::Paint;
 use gtop_core::ramp::{self, Rgb, theme};
@@ -43,6 +46,8 @@ struct Dashboard {
     cores: f32,
     /// The overlay with what gtop itself costs.
     stats: Stats,
+    /// Whether a press on the title bar may still turn into moving the window (Linux).
+    press: Rc<Cell<bool>>,
 }
 
 impl Dashboard {
@@ -97,6 +102,7 @@ impl Dashboard {
             focus: cx.focus_handle(),
             cores: thread::available_parallelism().map_or(1, |n| n.get()) as f32,
             stats: Stats::new(),
+            press: Rc::default(),
         }
     }
 }
@@ -106,8 +112,25 @@ impl Render for Dashboard {
         self.active = window.is_window_active();
         let building = Instant::now();
         self.stats.begin();
-        let root = div()
-            .relative()
+        let body = self.body(window, cx);
+        let stats = self.stats.element((1000 / FRAME.as_millis()) as u32);
+        let bar = titlebar::shown(window).then(|| {
+            let host = self.last.as_ref().and_then(|s| s.host.name.as_deref());
+            titlebar::Bar {
+                host,
+                press: self.press.clone(),
+                page: self.pages.page.map(Page::title),
+                stats: self.stats.shown,
+            }
+            .element(
+                window,
+                cx.listener(|d, _: &ClickEvent, _, cx| {
+                    d.stats.shown = !d.stats.shown;
+                    cx.notify();
+                }),
+            )
+        });
+        let shell = div()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|d, ev: &KeyDownEvent, _, cx| {
                 let k = &ev.keystroke;
@@ -122,9 +145,26 @@ impl Render for Dashboard {
                 }
             }))
             .size_full()
+            .flex()
+            .flex_col()
             .bg(color(theme::BG))
             .text_color(color(theme::FG))
             .text_size(px(13.))
+            .children(bar)
+            .child(body.children(stats));
+        self.stats.frame(building.elapsed());
+        titlebar::frame(shell, window)
+    }
+}
+
+impl Dashboard {
+    /// Everything under the title bar: the cards, and over them an open page.
+    fn body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        let root = div()
+            .relative()
+            .flex_1()
+            .min_h(px(0.))
+            .w_full()
             .p(px(16.))
             .flex()
             .flex_col()
@@ -211,9 +251,7 @@ impl Render for Dashboard {
                 .child(row().child(gpu).child(temp))
                 .child(row().child(storage.flex_1()).child(network.flex_1()))
         };
-        let stats = self.stats.element((1000 / FRAME.as_millis()) as u32);
-        self.stats.frame(building.elapsed());
-        root.children(overlay).children(stats)
+        root.children(overlay)
     }
 }
 
@@ -421,10 +459,14 @@ fn main() {
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    // Our own bar replaces the system's: macOS keeps only its traffic lights, Windows
+                    // nothing, and Linux draws the whole frame where the compositor allows it.
                     titlebar: Some(TitlebarOptions {
                         title: Some("gtop".into()),
-                        ..Default::default()
+                        appears_transparent: true,
+                        traffic_light_position: Some(point(px(13.), px(12.))),
                     }),
+                    window_decorations: Some(WindowDecorations::Client),
                     window_min_size: Some(size(px(760.), px(640.))),
                     app_id: Some("gtop".into()),
                     ..Default::default()
