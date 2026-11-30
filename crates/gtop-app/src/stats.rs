@@ -11,8 +11,9 @@ use gpui::{
 };
 use gtop_core::format::bytes;
 use gtop_core::procs::{Own, OwnUsage};
-use gtop_core::ramp::{self, Rgb, theme};
+use gtop_core::ramp;
 
+use crate::theme::{self, p, space, text};
 use crate::widgets::{alpha, color};
 
 /// Seconds of frame rate kept for the little graph.
@@ -112,34 +113,30 @@ impl Stats {
                 .flex()
                 .justify_between()
                 .gap(px(12.))
-                .child(
-                    div()
-                        .text_color(color(theme::MUTED))
-                        .child(label.to_string()),
-                )
+                .child(div().text_color(p().muted).child(label.to_string()))
                 .child(div().child(value))
         };
         let own = self.last;
         let mut panel = div()
             .absolute()
-            .bottom(px(12.))
-            .right(px(12.))
+            .bottom(space::M)
+            .right(space::M)
             .w(px(220.))
-            .p(px(10.))
+            .p(space::M)
             .flex()
             .flex_col()
-            .gap(px(4.))
-            .rounded(px(10.))
+            .gap(space::XS)
+            .rounded(theme::RADIUS + px(2.))
             .border_1()
-            .border_color(alpha(Rgb::hex(0xffffff), 0.12))
-            .bg(alpha(theme::BG, 0.86))
-            .text_size(px(11.))
+            .border_color(p().control)
+            .bg(p().raised.opacity(0.92))
+            .text_size(text::MICRO)
             .child(
                 div()
                     .flex()
                     .justify_between()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("gtop-app"))
-                    .child(div().text_color(color(theme::MUTED)).child("F12 hides")),
+                    .child(div().font_weight(FontWeight::MEDIUM).child("gtop-app"))
+                    .child(div().text_color(p().faint).child("F12 hides")),
             )
             .child(
                 div()
@@ -149,13 +146,12 @@ impl Stats {
                     .child(
                         div()
                             .text_size(px(22.))
-                            .font_weight(FontWeight::MEDIUM)
                             .text_color(color(tone))
                             .child(fps.to_string()),
                     )
                     .child(
                         div()
-                            .text_color(color(theme::MUTED))
+                            .text_color(p().muted)
                             .child(format!("fps of {target}")),
                     ),
             )
@@ -201,6 +197,7 @@ impl Stats {
 fn history(values: &VecDeque<u32>, target: u32) -> impl IntoElement {
     const ROWS: usize = 4;
     let values: Vec<u32> = values.iter().copied().collect();
+    let (unlit, gain) = (p().dot, p().dot_gain);
     canvas(
         |_, _, _| {},
         move |bounds: Bounds<Pixels>, _, window: &mut Window, _| {
@@ -216,7 +213,7 @@ fn history(values: &VecDeque<u32>, target: u32) -> impl IntoElement {
                     let (c, a) = if row < lit {
                         (ramp::at(ramp::DOWN, row as f32 / ROWS as f32), 0.9)
                     } else {
-                        (theme::FG, 0.08)
+                        (unlit, 0.08 * gain)
                     };
                     let cx = col as f32 * pitch + pitch / 2.0;
                     let cy = f32::from(bounds.size.height) - (row as f32 + 0.5) * pitch;

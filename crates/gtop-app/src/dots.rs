@@ -2,13 +2,16 @@
 
 use std::rc::Rc;
 
-use gpui::{Bounds, IntoElement, Pixels, Window, canvas, fill, point, prelude::*, px, size};
+use gpui::{
+    Bounds, Canvas, IntoElement, Pixels, Window, canvas, fill, point, prelude::*, px, size,
+};
 use gtop_core::history::WINDOW_MS;
 use gtop_core::matrix::{self, Dot, Kind, Paint, Segment};
 use gtop_core::ramp::Ramp;
-use gtop_core::ramp::theme;
+use gtop_core::ramp::Rgb;
 use gtop_core::{Point, bucket};
 
+use crate::theme::{self as ui, p};
 use crate::widgets::alpha;
 
 /// Grid pitch in pixels.
@@ -37,7 +40,7 @@ impl Graph {
         Graph { above, below, time }
     }
 
-    pub fn element(self) -> impl IntoElement {
+    pub fn element(self) -> Canvas<()> {
         let Graph { above, below, time } = self;
         let mirrored = below.is_some();
         canvas(
@@ -82,7 +85,7 @@ pub struct Fill {
 }
 
 impl Fill {
-    pub fn element(self) -> impl IntoElement {
+    pub fn element(self) -> Canvas<()> {
         let Fill {
             percent,
             segments,
@@ -140,25 +143,50 @@ fn paint(
         let cy = baseline + dir * (d.row as f32 * CELL + CELL / 2.0);
         let a = d.alpha(time, false);
         match d.kind {
-            Kind::Empty | Kind::Idle => circle(window, cx, cy, radius * 0.8, d.tone(), a),
+            Kind::Empty | Kind::Idle => {
+                circle(window, cx, cy, radius * 0.8, p().dot, a * p().dot_gain)
+            }
             Kind::Spark { edge, .. } => {
                 // A glow is a few faint rings, which reads as a soft blur.
                 let glow = if edge { 0.7 } else { 0.5 } * a;
+                let tone = spark(d.color);
                 for (scale, ring) in [(3.2, 0.12), (2.3, 0.18), (1.6, 0.28)] {
-                    circle(window, cx, cy, radius * scale, d.tone(), ring * glow);
+                    circle(
+                        window,
+                        cx,
+                        cy,
+                        radius * scale,
+                        tone,
+                        ring * glow * glow_gain(),
+                    );
                 }
                 circle(
                     window,
                     cx,
                     cy,
                     radius,
-                    d.tone(),
+                    tone,
                     if edge { a } else { 0.85 * a },
                 );
             }
-            _ => circle(window, cx, cy, radius, d.tone(), a),
+            _ => circle(window, cx, cy, radius, d.color, a),
         }
     }
+}
+
+/// A spark's color: on dark mostly the foreground tinted by the dot's color, a glint; on light the dot's
+/// own color, since a near-white glint would vanish into the canvas.
+pub fn spark(c: Rgb) -> Rgb {
+    if ui::dark() {
+        gtop_core::ramp::spark(c)
+    } else {
+        c
+    }
+}
+
+/// Glows read as light on dark; on light they only muddy, so they are kept faint.
+fn glow_gain() -> f32 {
+    if ui::dark() { 1.0 } else { 0.5 }
 }
 
 /// A segment of a [`Bar`]: an id to report under the pointer, its color and size.
@@ -252,7 +280,7 @@ impl Bar {
                     pieces
                         .iter()
                         .find(|p| p.id == id)
-                        .map_or(theme::FG, |p| p.color)
+                        .map_or(p().dot, |p| p.color)
                 };
                 // A faint wash behind each segment's dots.
                 for &(id, x0, x1) in &spans {
@@ -295,7 +323,7 @@ impl Bar {
                         let cy = top + row as f32 * cell + cell / 2.0;
                         let Some(&(id, x0, x1)) = seg.filter(|_| within) else {
                             if seg.is_none_or(|s| cx > s.2 || cx < s.1) {
-                                dot(window, cx, cy, radius * 0.8, theme::FG, 0.07);
+                                dot(window, cx, cy, radius * 0.8, p().dot, 0.07 * p().dot_gain);
                             }
                             continue;
                         };
@@ -305,7 +333,7 @@ impl Bar {
                         let phase = matrix::hash(row as i64 + 101, col as i64 + 17);
                         let tw = 0.72 + 0.28 * (time * (0.8 + phase * 2.6) + phase * 40.0).sin();
                         let c = tone(id);
-                        let spark = gtop_core::ramp::spark(c);
+                        let spark = spark(c);
                         if edge > 0.0 && kind < 0.35 + edge * 0.65 {
                             dot(window, cx, cy, radius, spark, 0.6 + edge * 0.4);
                         } else if kind < 0.5 {
@@ -314,7 +342,14 @@ impl Bar {
                             dot(window, cx, cy, radius, c, 0.95 * tw * l);
                         } else {
                             for (scale, ring) in [(3.2, 0.12), (2.3, 0.18), (1.6, 0.28)] {
-                                dot(window, cx, cy, radius * scale, spark, ring * 0.4 * tw * l);
+                                dot(
+                                    window,
+                                    cx,
+                                    cy,
+                                    radius * scale,
+                                    spark,
+                                    ring * 0.4 * tw * l * glow_gain(),
+                                );
                             }
                             dot(window, cx, cy, radius, spark, 0.95 * tw * l.min(1.0));
                         }

@@ -23,15 +23,15 @@ use gtop_core::sampler::Disk;
 use gtop_core::storage::{self, CATEGORIES, Culprit, Item, Layout, Summary, TRASH, Usage, Verdict};
 
 use super::kit::{
-    self, SUCCESS, WARNING_FG, card, cell, columns, dots, empty, fg, headline, icon_button, muted,
-    rich, row, selected, small, subhead, swatch, tag, tool_button, top,
+    self, SUCCESS, card, cell, columns, dots, empty, fg, headline, icon_button, muted, rich, row,
+    selected, small, subhead, swatch, tag, tool_button, top, warning_fg,
 };
 use super::memory::{crumb, relative};
 use super::more;
 use crate::Dashboard;
 use crate::dots::{Bar, Piece, Probe};
 use crate::icons::icon;
-use crate::widgets::color;
+use crate::theme::{self, p, space, text};
 
 /// How long the walk of the whole disk is kept after the page closes (tens of MiB on a big disk).
 const KEEP_TREE: Duration = Duration::from_secs(5 * 60);
@@ -928,7 +928,7 @@ impl Dashboard {
             div()
                 .flex()
                 .flex_wrap()
-                .gap(px(4.))
+                .gap(space::XS)
                 .min_w(px(0.))
                 .when(v.drives.len() > 1, |el| {
                     el.children(v.drives.iter().enumerate().map(|(i, drive)| {
@@ -996,7 +996,7 @@ impl Dashboard {
         let (p1, p2) = (pieces.clone(), v.probe.clone());
         let bar = div()
             .id("disk-bar")
-            .mt(px(12.))
+            .mt(space::M)
             .cursor_pointer()
             .on_mouse_move(cx.listener(move |d, ev: &MouseMoveEvent, _, cx| {
                 let h = Bar::at(&p2, &p1, total, ev.position).filter(|&h| h < CATEGORIES.len());
@@ -1037,7 +1037,7 @@ impl Dashboard {
                         .ml_auto()
                         .flex()
                         .items_center()
-                        .gap(px(10.))
+                        .gap(space::M)
                         .min_w(px(0.))
                         .child(kit::status(
                             status,
@@ -1056,24 +1056,12 @@ impl Dashboard {
                 ],
             ))
             .child(bar)
-            .child(div().min_h(px(18.)).text_size(px(12.)).child(caption))
+            .child(div().min_h(px(18.)).text_size(text::META).child(caption))
             .children(
                 v.layout
                     .as_ref()
                     .and_then(|l| l.look_only.clone())
-                    .map(|why| {
-                        div()
-                            .mt(px(8.))
-                            .px(px(12.))
-                            .py(px(8.))
-                            .rounded(px(8.))
-                            .border_1()
-                            .border_color(crate::widgets::alpha(kit::WARNING, 0.32))
-                            .bg(crate::widgets::alpha(kit::WARNING, kit::SURFACE))
-                            .text_size(px(12.))
-                            .text_color(color(WARNING_FG))
-                            .child(format!("{why}."))
-                    }),
+                    .map(|why| kit::aside("lock", &format!("{why}.")).mt(space::XS)),
             );
 
         div()
@@ -1083,7 +1071,7 @@ impl Dashboard {
                 div()
                     .flex()
                     .items_start()
-                    .gap(px(12.))
+                    .gap(space::M)
                     .child(self.disk_categories(summary, cx))
                     .child(self.disk_browser(summary, space_total, cx)),
             )
@@ -1101,10 +1089,10 @@ impl Dashboard {
                 .id(("disk-cat", i))
                 .flex()
                 .items_center()
-                .gap(px(8.))
+                .gap(space::S)
                 .h(px(32.))
-                .px(px(8.))
-                .rounded(px(8.))
+                .px(space::S)
+                .rounded(theme::RADIUS)
                 .cursor_pointer()
                 .text_color(if on { fg() } else { muted() })
                 .when(on, |el| {
@@ -1135,16 +1123,16 @@ impl Dashboard {
         card()
             .w(px(360.))
             .flex_shrink_0()
-            .px(px(8.))
-            .py(px(12.))
+            .px(space::S)
+            .py(space::M)
             .child(subhead("Categories"))
             .child(div().flex().flex_col().gap(px(1.)).children(rows))
             .when(blocked > 0, |el| {
                 el.child(
                     div()
-                        .mt(px(10.))
-                        .mx(px(8.))
-                        .text_size(px(11.))
+                        .mt(space::M)
+                        .mx(space::S)
+                        .text_size(text::MICRO)
                         .text_color(muted())
                         .child(format!(
                             "{} folder{} could not be read and count as System data.",
@@ -1178,7 +1166,7 @@ impl Dashboard {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(2.))
+            .gap(space::XXS)
             .min_w(px(0.))
             .child(
                 crumb("disk-crumb-top", Some(c.color), c.name, v.stack.is_empty()).on_click(
@@ -1212,18 +1200,23 @@ impl Dashboard {
             .flex()
             .flex_shrink_0()
             .items_baseline()
-            .gap(px(10.))
-            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(
+            .gap(space::M)
+            .child(div().font_weight(gpui::FontWeight::MEDIUM).child(
                 if summary.is_some() || !v.stack.is_empty() {
                     bytes(place as f64)
                 } else {
                     String::new()
                 },
             ))
-            .child(div().text_size(px(12.)).text_color(muted()).child(format!(
-                "{} of the disk",
-                kit::share(place as f64, total as f64)
-            )));
+            .child(
+                div()
+                    .text_size(text::META)
+                    .text_color(muted())
+                    .child(format!(
+                        "{} of the disk",
+                        kit::share(place as f64, total as f64)
+                    )),
+            );
         let mut b = card()
             .flex_1()
             .min_w(px(0.))
@@ -1232,7 +1225,7 @@ impl Dashboard {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(12.))
+                    .gap(space::M)
                     .min_h(px(20.))
                     .child(crumbs)
                     .child(meta),
@@ -1240,9 +1233,9 @@ impl Dashboard {
             .when(v.stack.is_empty(), |el| {
                 el.child(
                     div()
-                        .mt(px(4.))
+                        .mt(space::XS)
                         .mx(px(6.))
-                        .text_size(px(12.))
+                        .text_size(text::META)
                         .text_color(muted())
                         .child(c.blurb),
                 )
@@ -1271,17 +1264,17 @@ impl Dashboard {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(space::S)
                     .min_h(px(28.))
-                    .mt(px(10.))
+                    .mt(space::M)
                     .mb(px(6.))
                     .child(
                         div()
                             .mr_auto()
                             .pl(px(6.))
-                            .text_size(px(12.))
+                            .text_size(text::META)
                             .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(color(WARNING_FG))
+                            .text_color(warning_fg())
                             .child(if spare > 0 {
                                 format!("{} probably not needed", bytes(spare as f64))
                             } else {
@@ -1390,7 +1383,7 @@ impl Dashboard {
         let label = div()
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(space::S)
             .min_w(px(0.))
             .child(icon(if line.dir { "folder" } else { "file" }, muted()))
             .child(
@@ -1429,7 +1422,7 @@ impl Dashboard {
             .min_w(px(0.))
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(space::S)
             .child(opener(label));
         if let Some(t) = verdict.tag() {
             name_col = name_col.child(tag(t, matches!(verdict, Verdict::Junk | Verdict::Unused)));
@@ -1456,14 +1449,14 @@ impl Dashboard {
             .child(
                 cell(COLS[4])
                     .relative()
-                    .gap(px(2.))
-                    .child(
+                    .gap(space::XXS)
+                    .child(kit::on_row_hover(
                         icon_button(("disk-reveal", k), "files", true)
                             .tooltip(kit::tip("Show in the file manager"))
                             .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                                 cx.open_with_system(&reveal)
                             })),
-                    )
+                    ))
                     .child(self.trash_button(k, line, cx)),
             );
         let mut lines = Vec::new();
@@ -1478,7 +1471,7 @@ impl Dashboard {
                         .flex()
                         .flex_wrap()
                         .items_center()
-                        .gap_x(px(4.))
+                        .gap_x(space::XS)
                         .child(rich(vec![
                             ("└ mostly in".into(), false),
                             (relative(&last.path, &line.path, last.dir), true),
@@ -1553,7 +1546,7 @@ impl Dashboard {
             "Move to Trash"
         };
         if let Some(why) = v.blocked(line, cat) {
-            return icon_button(("disk-trash-off", k), "trash", false)
+            return kit::on_row_hover(icon_button(("disk-trash-off", k), "trash", false))
                 .tooltip(kit::tip(why))
                 .into_any_element();
         }
@@ -1563,7 +1556,7 @@ impl Dashboard {
             } else {
                 "Wait for the current removal to finish."
             };
-            return icon_button(("disk-trash-wait", k), "trash", false)
+            return kit::on_row_hover(icon_button(("disk-trash-wait", k), "trash", false))
                 .tooltip(kit::tip(why))
                 .into_any_element();
         }
@@ -1593,8 +1586,8 @@ impl Dashboard {
             div()
                 .absolute()
                 .right_0()
-                .rounded(px(8.))
-                .bg(color(gtop_core::ramp::theme::CARD))
+                .rounded(theme::RADIUS)
+                .bg(p().surface)
                 .child(
                     kit::armed(tool_button(
                         ("disk-trash", k),
@@ -1606,7 +1599,7 @@ impl Dashboard {
                 )
                 .into_any_element()
         } else {
-            icon_button(("disk-trash", k), "trash", true)
+            kit::on_row_hover(icon_button(("disk-trash", k), "trash", true))
                 .tooltip(kit::tip(verb))
                 .on_click(on_click)
                 .into_any_element()
@@ -1626,7 +1619,7 @@ impl Dashboard {
                 if trash { "Emptying…" } else { "Clearing…" },
                 false,
             )
-            .opacity(0.64)
+            .child(kit::spinner())
             .into_any_element();
         }
         if v.busy() {
@@ -1662,7 +1655,7 @@ impl Dashboard {
         if armed {
             kit::armed(b).into_any_element()
         } else {
-            b.text_color(color(kit::ERROR_FG)).into_any_element()
+            b.text_color(kit::error_fg()).into_any_element()
         }
     }
 }

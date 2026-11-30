@@ -4,6 +4,7 @@ mod dots;
 mod icons;
 mod pages;
 mod stats;
+mod theme;
 mod titlebar;
 mod widgets;
 
@@ -15,18 +16,19 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, Application, Bounds, ClickEvent, Context, FocusHandle, IntoElement, KeyDownEvent, Render,
-    Stateful, Timer, TitlebarOptions, Window, WindowBounds, WindowDecorations, WindowOptions, div,
-    point, prelude::*, px, size,
+    ScrollHandle, Stateful, Timer, TitlebarOptions, Window, WindowBounds, WindowDecorations,
+    WindowOptions, canvas, div, point, prelude::*, px, size,
 };
 use gtop_core::matrix::Paint;
-use gtop_core::ramp::{self, Rgb, theme};
+use gtop_core::ramp;
 use gtop_core::view::{self, Cards};
 use gtop_core::{History, Point, Sampler, Snapshot};
 
 use crate::dots::{Fill, Graph, Series};
 use crate::pages::{Page, Pages};
 use crate::stats::Stats;
-use crate::widgets::{alpha, caption, card, chips, color, kv, meter_row, value};
+use crate::theme::{p, space, text};
+use crate::widgets::{CARD, caption, card, chips, kv, mark, meter_row, reading, value};
 
 /// Frames per second for the twinkle; the readings themselves come once a second.
 const FRAME: Duration = Duration::from_millis(83);
@@ -48,6 +50,41 @@ struct Dashboard {
     stats: Stats,
     /// Whether a press on the title bar may still turn into moving the window (Linux).
     press: Rc<Cell<bool>>,
+    /// The cards' scroll area, read after each layout to see whether the cards fit the window.
+    scroll: ScrollHandle,
+    fit: Rc<Cell<Fit>>,
+}
+
+/// Whether the cards show their detail rows. With the window too short for every card in full, the cards
+/// drop their details (cores, meters, key/value rows: all of it is in the pages they open) rather than be cut
+/// off at the window's edge. Decided from the last layout, so it follows the real content on any platform,
+/// font or core count instead of a guessed breakpoint.
+#[derive(Clone, Copy, Default)]
+struct Fit {
+    compact: bool,
+    /// The height the full cards needed, per layout (narrow, wide); zero until measured.
+    need: [f32; 2],
+}
+
+impl Fit {
+    /// The fit after a layout in the `wide` arrangement whose scroll area was `height` tall and
+    /// overflowed by `overflow`.
+    fn next(mut self, wide: bool, height: f32, overflow: f32) -> Fit {
+        if height <= 0. {
+            return self;
+        }
+        let need = &mut self.need[wide as usize];
+        if !self.compact {
+            if overflow > 1. {
+                *need = height + overflow;
+                self.compact = true;
+            }
+        } else if *need == 0. || height >= *need {
+            // Tall enough again, or this arrangement was never tried in full.
+            self.compact = false;
+        }
+        self
+    }
 }
 
 impl Dashboard {
@@ -103,6 +140,8 @@ impl Dashboard {
             cores: thread::available_parallelism().map_or(1, |n| n.get()) as f32,
             stats: Stats::new(),
             press: Rc::default(),
+            scroll: ScrollHandle::new(),
+            fit: Rc::default(),
         }
     }
 }
@@ -110,16 +149,14 @@ impl Dashboard {
 impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.active = window.is_window_active();
+        theme::follow(window.appearance());
         let building = Instant::now();
         self.stats.begin();
         let body = self.body(window, cx);
         let stats = self.stats.element((1000 / FRAME.as_millis()) as u32);
         let bar = titlebar::shown(window).then(|| {
-            let host = self.last.as_ref().and_then(|s| s.host.name.as_deref());
             titlebar::Bar {
-                host,
                 press: self.press.clone(),
-                page: self.pages.page.map(Page::title),
                 stats: self.stats.shown,
             }
             .element(
@@ -130,7 +167,7 @@ impl Render for Dashboard {
                 }),
             )
         });
-        let shell = div()
+        let shell = theme::tabular(div())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|d, ev: &KeyDownEvent, _, cx| {
                 let k = &ev.keystroke;
@@ -147,9 +184,9 @@ impl Render for Dashboard {
             .size_full()
             .flex()
             .flex_col()
-            .bg(color(theme::BG))
-            .text_color(color(theme::FG))
-            .text_size(px(13.))
+            .bg(p().bg)
+            .text_color(p().fg)
+            .text_size(text::UI)
             .children(bar)
             .child(body.children(stats));
         self.stats.frame(building.elapsed());
@@ -160,21 +197,49 @@ impl Render for Dashboard {
 impl Dashboard {
     /// Everything under the title bar: the cards, and over them an open page.
     fn body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
-        let root = div()
+        // The frame holds what floats (an open page, the stats overlay); the cards scroll inside it when the
+        // window is too short for them, instead of cutting off their lower rows.
+        let frame = div()
             .relative()
             .flex_1()
             .min_h(px(0.))
             .w_full()
-            .p(px(16.))
+            .flex()
+            .flex_col();
+        let root = div()
+            .flex_1()
+            .min_h(px(0.))
+            .w_full()
+            .p(space::L)
             .flex()
             .flex_col()
-            .gap(px(12.));
+            .gap(space::M);
+        let handle = self.scroll.clone();
+        let scroll =
+            move |root: gpui::Div| root.id("cards").track_scroll(&handle).overflow_y_scroll();
+        let wide = window.viewport_size().width >= px(1180.);
+        let full = !self.fit.get().compact;
+        // After this frame's layout, see whether the cards fit; if that changes how they should be shown,
+        // draw again at once rather than at the next reading.
+        let (handle, fit, view) = (self.scroll.clone(), self.fit.clone(), cx.entity_id());
+        let check = canvas(
+            move |_, _, cx| {
+                let height = f32::from(handle.bounds().size.height);
+                let overflow = f32::from(handle.max_offset().height);
+                let was = fit.get();
+                let now = was.next(wide, height, overflow);
+                fit.set(now);
+                if now.compact != was.compact {
+                    cx.notify(view);
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_0();
         let Some(snap) = &self.last else {
-            return root.child(
-                div()
-                    .text_color(color(theme::MUTED))
-                    .child("Reading the system…"),
-            );
+            let time = self.started.elapsed().as_secs_f32();
+            return frame.child(scroll(skeleton(root, wide, time)));
         };
         let cards = view::cards(snap, &self.history);
         let time = self.started.elapsed().as_secs_f32();
@@ -190,15 +255,17 @@ impl Dashboard {
 
         let cpu = cpu_card(
             &cards,
+            full,
             Graph::new(
                 series(|p| Some(p.cpu as f64), Paint::Rows(ramp::CPU), 100.0),
                 None,
                 time,
             ),
         );
-        let memory = memory_card(&cards, time);
+        let memory = memory_card(&cards, full, time);
         let gpu = gpu_card(
             &cards,
+            full,
             Graph::new(
                 series(|p| p.gpu.map(f64::from), Paint::Rows(ramp::GPU), 100.0),
                 None,
@@ -207,6 +274,7 @@ impl Dashboard {
         );
         let temp = temp_card(
             &cards,
+            full,
             Graph::new(
                 series(|p| p.temp.map(f64::from), Paint::Rows(ramp::TEMP), 100.0),
                 None,
@@ -219,40 +287,84 @@ impl Dashboard {
             .and_then(|d| self.pages.disk.summary_of(&d.mount))
             .map(|s| s.segments())
             .unwrap_or_default();
-        let storage = storage_card(&cards, split, time);
+        let storage = storage_card(&cards, full, split, time);
         let scale = cards.network.scale;
         let net_graph = Graph::new(
             series(|p| Some(p.rx), Paint::Rows(ramp::DOWN), scale),
             Some(series(|p| Some(p.tx), Paint::Rows(ramp::UP), scale)),
             time,
         );
-        let network = network_card(&cards, net_graph);
+        let network = network_card(&cards, full, net_graph);
         // CPU opens the processes, Memory what holds it, Storage what fills the drive.
         let cpu = openable(cpu, "cpu-card", Page::Processes, cx);
         let memory = openable(memory, "memory-card", Page::Memory, cx);
         let storage = openable(storage, "storage-card", Page::Disk, cx);
         let overlay = self.page_overlay(snap, time, window.viewport_size(), cx);
 
-        // Wide: CPU, Memory, GPU, Temperature over Storage and a three-wide Network. Narrower: two columns.
-        let wide = window.viewport_size().width >= px(1180.);
-        let row = || div().flex().gap(px(12.)).flex_1().min_h(px(0.));
-        let root = if wide {
-            root.child(
-                row()
-                    .flex_grow()
-                    .child(cpu)
-                    .child(memory)
-                    .child(gpu)
-                    .child(temp),
-            )
-            .child(row().child(storage.flex_1()).child(network.flex_3()))
-        } else {
-            root.child(row().child(cpu).child(memory))
-                .child(row().child(gpu).child(temp))
-                .child(row().child(storage.flex_1()).child(network.flex_1()))
-        };
-        root.children(overlay)
+        let top = [
+            cpu.into_any_element(),
+            memory.into_any_element(),
+            gpu.into_any_element(),
+            temp.into_any_element(),
+        ];
+        let root = grid(root, wide, top, storage, network);
+        frame.child(scroll(root)).child(check).children(overlay)
     }
+}
+
+/// Wide: CPU, Memory, GPU, Temperature over Storage and a three-wide Network. Narrower: two columns.
+fn grid(
+    root: gpui::Div,
+    wide: bool,
+    top: [gpui::AnyElement; 4],
+    storage: impl IntoElement + Styled,
+    network: impl IntoElement + Styled,
+) -> gpui::Div {
+    let [cpu, memory, gpu, temp] = top;
+    // Rows share the height, but never shrink below what their cards hold.
+    let row = || div().flex().gap(space::M).flex_1();
+    // A bare column for a card to fill. Flex never lets an item's share drop below its own padding, so
+    // sizing the cards themselves would leave a one-column card wider than the cards above it.
+    let column = || div().flex().min_w(px(0.));
+    if wide {
+        root.child(
+            row()
+                .flex_grow()
+                .child(cpu)
+                .child(memory)
+                .child(gpu)
+                .child(temp),
+        )
+        // Storage one column, Network the other three with the two gaps between them, so both edges of
+        // Storage line up with the CPU card above it.
+        .child(
+            row()
+                .child(column().flex_1().child(storage))
+                .child(column().span_3(space::M).child(network)),
+        )
+    } else {
+        root.child(row().child(cpu).child(memory))
+            .child(row().child(gpu).child(temp))
+            .child(row().child(storage.flex_1()).child(network.flex_1()))
+    }
+}
+
+/// Before the first reading: the same cards with their titles and empty dot grids, so nothing moves when
+/// the numbers arrive.
+fn skeleton(root: gpui::Div, wide: bool, time: f32) -> gpui::Div {
+    let blank = |title: &str| {
+        card(title, "").child(value("–", "")).child(
+            Fill {
+                percent: None,
+                segments: Vec::new(),
+                fallback: ramp::CPU,
+                time,
+            }
+            .element(),
+        )
+    };
+    let top = ["CPU", "Memory", "GPU", "Temperature"].map(|t| blank(t).into_any_element());
+    grid(root, wide, top, blank("Storage"), blank("Network"))
 }
 
 /// A card that opens a page when clicked.
@@ -262,9 +374,13 @@ fn openable(
     page: Page,
     cx: &mut Context<Dashboard>,
 ) -> Stateful<gpui::Div> {
+    let t = p();
+    let (edge, pressed) = (t.fg.opacity(0.22), t.pressed);
     card.id(id)
+        .group(CARD)
         .cursor_pointer()
-        .hover(|s| s.border_color(alpha(Rgb::hex(0xffffff), 0.22)))
+        .hover(move |s| s.border_color(edge))
+        .active(move |s| s.bg(pressed))
         .on_click(cx.listener(move |d, _: &ClickEvent, window, cx| {
             d.open(page);
             window.focus(&d.focus);
@@ -272,47 +388,58 @@ fn openable(
         }))
 }
 
-trait Flex3: Styled + Sized {
-    fn flex_3(mut self) -> Self {
+trait Span3: Styled + Sized {
+    /// Three columns of a four-column row whose fourth is `flex_1`: three shares of what is left after the
+    /// row's gaps, plus the two gaps those columns would have between them.
+    fn span_3(mut self, gap: gpui::Pixels) -> Self {
         let s = self.style();
         s.flex_grow = Some(3.);
         s.flex_shrink = Some(1.);
-        s.flex_basis = Some(px(0.).into());
+        s.flex_basis = Some((gap * 2.).into());
         self
     }
 }
-impl<T: Styled> Flex3 for T {}
+impl<T: Styled> Span3 for T {}
 
-fn cpu_card(cards: &Cards, graph: Graph) -> gpui::Div {
+/// A card's dot graph. Compact cards let it get shorter, so that even two columns of cards fit a small window.
+fn sized(graph: gpui::Canvas<()>, full: bool, mirrored: bool) -> gpui::Canvas<()> {
+    if full {
+        graph
+    } else {
+        graph.min_h(px(if mirrored { 72. } else { 40. }))
+    }
+}
+
+fn cpu_card(cards: &Cards, full: bool, graph: Graph) -> gpui::Div {
     let c = &cards.cpu;
     let cores = div()
         .grid()
         .grid_cols(2)
-        .gap_x(px(16.))
-        .gap_y(px(4.))
+        .gap_x(space::L)
+        .gap_y(space::XS)
         .children(c.cores.iter().map(widgets::core_row));
-    let mut details = div().flex().flex_col().gap(px(10.)).child(cores);
+    let mut details = div().flex().flex_col().gap(space::M).child(cores);
     if let Some(load) = &c.load {
         details = details.child(
             div()
-                .pt(px(10.))
+                .pt(space::M)
                 .border_t_1()
-                .border_color(color(theme::BORDER))
+                .border_color(p().border)
                 .child(kv("Load average", load)),
         );
     }
     card("CPU", &c.meta)
-        .child(value(&c.value, "%"))
-        .child(graph.element())
-        .child(caption("10 min", "Click for processes", "now"))
-        .child(details)
+        .child(reading(&c.value, "%", full))
+        .child(sized(graph.element(), full, false))
+        .child(caption("10 min", "Show processes", "now", true))
+        .when(full, |c| c.child(details))
 }
 
-fn memory_card(cards: &Cards, time: f32) -> gpui::Div {
+fn memory_card(cards: &Cards, full: bool, time: f32) -> gpui::Div {
     let m = &cards.memory;
     card("Memory", &m.meta)
-        .child(value(&m.value, &m.unit))
-        .child(
+        .child(reading(&m.value, &m.unit, full))
+        .child(sized(
             Fill {
                 percent: Some(m.percent),
                 segments: m.segments.clone(),
@@ -320,46 +447,55 @@ fn memory_card(cards: &Cards, time: f32) -> gpui::Div {
                 time,
             }
             .element(),
-        )
-        .child(caption("0%", "Click for apps", "100%"))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .children(m.meters.iter().map(meter_row)),
-        )
+            full,
+            false,
+        ))
+        .child(caption("0%", "Show what uses memory", "100%", true))
+        .when(full, |c| {
+            c.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::S)
+                    .children(m.meters.iter().map(meter_row)),
+            )
+        })
 }
 
-fn gpu_card(cards: &Cards, graph: Graph) -> gpui::Div {
+fn gpu_card(cards: &Cards, full: bool, graph: Graph) -> gpui::Div {
     let g = &cards.gpu;
-    let mut rows = div().flex().flex_col().gap(px(6.));
+    let mut rows = div().flex().flex_col().gap(space::S);
     if let Some(v) = &g.vram {
         rows = rows.child(meter_row(v));
     }
     card("GPU", &g.meta)
-        .child(value(&g.value, "%"))
-        .child(graph.element())
-        .child(caption("10 min", "", "now"))
-        .child(rows.children(g.rows.iter().map(|(k, v)| kv(k, v))))
+        .child(reading(&g.value, "%", full))
+        .child(sized(graph.element(), full, false))
+        .child(caption("10 min", "", "now", false))
+        .when(full, |c| {
+            c.child(rows.children(g.rows.iter().map(|(k, v)| kv(k, v))))
+        })
 }
 
-fn temp_card(cards: &Cards, graph: Graph) -> gpui::Div {
+fn temp_card(cards: &Cards, full: bool, graph: Graph) -> gpui::Div {
     let t = &cards.temperature;
     let mut c = card("Temperature", &t.meta)
-        .child(value(&t.value, "°C"))
-        .child(graph.element())
-        .child(caption("10 min · 0–100 °C", "", "now"));
+        .child(reading(&t.value, "°C", full))
+        .child(sized(graph.element(), full, false))
+        .child(caption("10 min · 0–100 °C", "", "now", false));
+    if !full {
+        return c;
+    }
     if !t.chips.is_empty() {
         c = c.child(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(6.))
+                .gap(space::S)
                 .child(
                     div()
-                        .text_size(px(12.))
-                        .text_color(color(theme::MUTED))
+                        .text_size(text::META)
+                        .text_color(p().muted)
                         .child(t.chips_title.clone()),
                 )
                 .child(chips(&t.chips, t.chip_columns)),
@@ -370,7 +506,7 @@ fn temp_card(cards: &Cards, graph: Graph) -> gpui::Div {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(6.))
+                .gap(space::S)
                 .children(t.rows.iter().map(|(k, v)| kv(k, v))),
         );
     }
@@ -378,11 +514,16 @@ fn temp_card(cards: &Cards, graph: Graph) -> gpui::Div {
 }
 
 /// The Storage card; with a scan of the disk, its fill is split by what fills the disk.
-fn storage_card(cards: &Cards, split: Vec<gtop_core::matrix::Segment>, time: f32) -> gpui::Div {
+fn storage_card(
+    cards: &Cards,
+    full: bool,
+    split: Vec<gtop_core::matrix::Segment>,
+    time: f32,
+) -> gpui::Div {
     let s = &cards.storage;
     card("Storage", &s.meta)
-        .child(value(&s.value, &s.unit))
-        .child(
+        .child(reading(&s.value, &s.unit, full))
+        .child(sized(
             Fill {
                 percent: s.percent,
                 segments: split,
@@ -390,62 +531,75 @@ fn storage_card(cards: &Cards, split: Vec<gtop_core::matrix::Segment>, time: f32
                 time,
             }
             .element(),
-        )
-        .child(caption("0%", "Click for folders", "100%"))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .child(meter_row(&s.used))
-                .children(s.rows.iter().map(|(k, v)| kv(k, v))),
-        )
+            full,
+            false,
+        ))
+        .child(caption("0%", "Show what fills the disk", "100%", true))
+        .when(full, |c| {
+            c.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::S)
+                    .child(meter_row(&s.used))
+                    .children(s.rows.iter().map(|(k, v)| kv(k, v))),
+            )
+        })
 }
 
-fn network_card(cards: &Cards, graph: Graph) -> gpui::Div {
+fn network_card(cards: &Cards, full: bool, graph: Graph) -> gpui::Div {
     let n = &cards.network;
+    // Each direction's legend: a mark in its graph's color and a muted name.
     let dir = |name: &str, tint, d: &view::Direction| {
         div()
             .flex()
             .flex_col()
-            .gap(px(4.))
+            .gap(space::XS)
             .min_w(px(0.))
             .child(
                 div()
-                    .text_color(color(tint))
-                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .flex()
+                    .items_center()
+                    .gap(space::S)
+                    .text_size(text::META)
+                    .text_color(p().muted)
+                    .child(mark(tint))
                     .child(name.to_string()),
             )
-            .child(div().my(px(4.)).child(value(&d.value, &d.unit)))
-            .child(kv("Peak", &d.peak))
-            .child(kv("Since boot", &d.total))
+            .child(reading(&d.value, &d.unit, full))
+            .when(full, |c| {
+                c.child(div().mt(space::XS).child(kv("Peak", &d.peak)))
+                    .child(kv("Since boot", &d.total))
+            })
     };
     card("Network", &n.meta).child(
         div()
             .flex()
             .flex_1()
-            .min_h(px(0.))
-            .gap(px(24.))
-            // Upload under Download, so the graph keeps most of the card's width.
+            .gap(space::XL)
+            // Upload under Download, so the graph keeps most of the card's width. When the row is taller than
+            // both, Download stays at the top and Upload settles at the bottom, level with the graph's caption,
+            // instead of leaving the card's lower corner empty.
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(16.))
+                    .justify_between()
+                    .gap(if full { space::XL } else { space::M })
                     .w(px(240.))
                     .flex_shrink_0()
-                    .child(dir("▼ Download", theme::DOWN, &n.down))
-                    .child(dir("▲ Upload", theme::UP, &n.up)),
+                    .child(dir("Download", ramp::theme::DOWN, &n.down))
+                    .child(dir("Upload", ramp::theme::UP, &n.up)),
             )
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(6.))
+                    .gap(space::S)
                     .flex_1()
                     .min_w(px(0.))
-                    .child(graph.element())
-                    .child(caption("10 min", &n.scale_label, "now")),
+                    .child(sized(graph.element(), full, true))
+                    .child(caption("10 min", &n.scale_label, "now", false)),
             ),
     )
 }

@@ -88,6 +88,17 @@ fn from_oklab([l, a, b]: [f32; 3]) -> Rgb {
     }
 }
 
+/// A color's Oklab coordinates (L, a, b).
+pub fn oklab(c: Rgb) -> (f32, f32, f32) {
+    let [l, a, b] = to_oklab(c);
+    (l, a, b)
+}
+
+/// The sRGB color at Oklab (L, a, b), clamped to the gamut.
+pub fn from_oklab_lab(l: f32, a: f32, b: f32) -> Rgb {
+    from_oklab([l, a, b])
+}
+
 /// Stops are `(value, color)`, in increasing value.
 pub type Ramp = &'static [(f32, Rgb)];
 

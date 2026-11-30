@@ -1,16 +1,24 @@
-//! Card building blocks: frame, big reading, captions, key/value rows, segmented meters, chips.
+//! Card building blocks: frame, big reading, captions, key/value rows, segmented meters, the per-core grid.
 
 use gpui::{
     Div, FontWeight, Hsla, IntoElement, Rgba, canvas, div, fill, point, prelude::*, px, size,
 };
-use gtop_core::ramp::{self, Ramp, Rgb, theme};
+use gtop_core::ramp::{self, Ramp, Rgb};
 use gtop_core::view::{Chip, Meter};
 
+use crate::theme::{self, p, space, text};
+
+/// The group an openable card puts its children in, so they can react to the pointer over the whole card.
+pub const CARD: &str = "card";
+
+/// A data color (ramp, category, status) for the current canvas.
 pub fn color(c: Rgb) -> Hsla {
     alpha(c, 1.0)
 }
 
+/// A data color at an opacity, deepened on the light canvas like [`color`].
 pub fn alpha(c: Rgb, a: f32) -> Hsla {
+    let c = theme::data(c);
     Rgba {
         r: c.r,
         g: c.g,
@@ -20,81 +28,114 @@ pub fn alpha(c: Rgb, a: f32) -> Hsla {
     .into()
 }
 
+/// A card: a surface one step off the canvas with a hairline edge, its title and a muted line beside it.
 pub fn card(title: &str, meta: &str) -> Div {
+    let t = p();
     div()
         .flex()
         .flex_col()
-        .gap(px(12.))
+        .gap(space::M)
         .flex_1()
         .min_w(px(0.))
-        .min_h(px(0.))
-        .p(px(16.))
-        .rounded(px(12.))
+        .p(space::L)
+        .rounded(theme::SURFACE_RADIUS)
         .border_1()
-        .border_color(alpha(Rgb::hex(0xffffff), 0.08))
-        .bg(color(theme::CARD))
+        .border_color(t.border)
+        .bg(t.surface)
         .child(
             div()
                 .flex()
-                .items_center()
-                .gap(px(8.))
+                .items_baseline()
+                .gap(space::S)
                 .child(
                     div()
                         .flex_shrink_0()
-                        .text_size(px(15.))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(FontWeight::MEDIUM)
                         .child(title.to_string()),
                 )
-                .child(
-                    div()
-                        .ml_auto()
-                        .min_w(px(0.))
-                        .truncate()
-                        .text_color(color(theme::MUTED))
-                        .child(meta.to_string()),
-                ),
+                .child(meta_line(meta)),
         )
 }
 
-/// The big reading: number large, unit muted.
+/// A card's muted line, right-aligned beside its title. Its parts ("Apple M2 Pro · 10 cores · 3.5 GHz") sit on
+/// one line that hides whatever wraps past it, so a narrow card drops whole parts from the end instead of
+/// cutting a word; only a first part too long on its own is cut, with an ellipsis.
+fn meta_line(meta: &str) -> Div {
+    let t = p();
+    let line = px(16.);
+    let mut parts = meta.split(" · ").filter(|s| !s.is_empty());
+    let first = parts.next().unwrap_or_default();
+    div()
+        .flex_1()
+        .min_w(px(0.))
+        .h(line)
+        .overflow_hidden()
+        .flex()
+        .flex_wrap()
+        .justify_end()
+        .text_size(text::META)
+        .line_height(line)
+        .text_color(t.muted)
+        .child(div().min_w(px(0.)).truncate().child(first.to_string()))
+        .children(parts.map(|part| {
+            div()
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .child(format!("\u{a0}· {part}"))
+        }))
+}
+
+/// The big reading: the number at the display size, its unit muted.
 pub fn value(number: &str, unit: &str) -> Div {
+    reading(number, unit, true)
+}
+
+/// A reading at the display size, or with `full` off at the compact one that cards use in a short window.
+pub fn reading(number: &str, unit: &str, full: bool) -> Div {
+    let (size, line) = if full {
+        (text::DISPLAY, text::DISPLAY_LINE)
+    } else {
+        (text::DISPLAY_COMPACT, text::DISPLAY_COMPACT_LINE)
+    };
     div()
         .flex()
         .items_baseline()
-        .gap(px(4.))
+        .gap(space::XS)
         .whitespace_nowrap()
         .child(
             div()
-                .text_size(px(34.))
-                .font_weight(FontWeight::MEDIUM)
-                .line_height(px(36.))
+                .text_size(size)
+                .line_height(line)
                 .child(number.to_string()),
         )
         .child(
             div()
-                .text_size(px(15.))
-                .text_color(color(theme::MUTED))
+                .text_size(text::UNIT)
+                .text_color(p().muted)
                 .child(unit.to_string()),
         )
 }
 
-pub fn caption(left: &str, mid: &str, right: &str) -> Div {
+/// The line under a graph: its time span or range at the ends, and in the middle either a reading (the
+/// network scale) or, with `hint`, what clicking the card does, shown while the pointer is over the card.
+pub fn caption(left: &str, mid: &str, right: &str, hint: bool) -> Div {
+    let t = p();
+    let mid = div().min_w(px(0.)).truncate().child(mid.to_string());
     div()
         .flex()
         .justify_between()
-        .gap(px(8.))
-        .text_size(px(12.))
-        .text_color(color(theme::MUTED))
+        .gap(space::S)
+        .text_size(text::MICRO)
+        .text_color(t.faint)
         .whitespace_nowrap()
         .child(left.to_string())
-        .child(
-            div()
-                .min_w(px(0.))
-                .truncate()
-                .text_color(color(theme::FG))
-                .font_weight(FontWeight::MEDIUM)
-                .child(mid.to_string()),
-        )
+        .child(if hint {
+            mid.text_color(t.muted)
+                .opacity(0.)
+                .group_hover(CARD, |s| s.opacity(1.))
+        } else {
+            mid.text_color(t.muted)
+        })
         .child(right.to_string())
 }
 
@@ -102,24 +143,19 @@ pub fn kv(label: &str, value: &str) -> Div {
     div()
         .flex()
         .justify_between()
-        .gap(px(12.))
+        .gap(space::M)
         .child(
             div()
                 .flex_shrink_0()
-                .text_color(color(theme::MUTED))
+                .text_color(p().muted)
                 .child(label.to_string()),
         )
-        .child(
-            div()
-                .min_w(px(0.))
-                .truncate()
-                .font_weight(FontWeight::MEDIUM)
-                .child(value.to_string()),
-        )
+        .child(div().min_w(px(0.)).truncate().child(value.to_string()))
 }
 
 /// A segmented meter: 3 px segments with 1 px gaps, the ramp across the whole width, the rest track.
 pub fn meter(percent: Option<f64>, stops: Ramp, height: f32) -> impl IntoElement {
+    let track = p().track;
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
@@ -131,17 +167,14 @@ pub fn meter(percent: Option<f64>, stops: Ramp, height: f32) -> impl IntoElement
             let top = stops[stops.len() - 1].0;
             for i in 0..n {
                 let c = if i < lit {
-                    ramp::at(stops, ((i as f32 + 0.5) / n as f32) * top)
+                    color(ramp::at(stops, ((i as f32 + 0.5) / n as f32) * top))
                 } else {
-                    theme::TRACK
+                    track
                 };
                 let origin = point(bounds.origin.x + px(i as f32 * 4.0), bounds.origin.y);
                 window.paint_quad(
-                    fill(
-                        gpui::Bounds::new(origin, size(px(3.), px(height))),
-                        color(c),
-                    )
-                    .corner_radii(px(0.5)),
+                    fill(gpui::Bounds::new(origin, size(px(3.), px(height))), c)
+                        .corner_radii(px(0.5)),
                 );
             }
         },
@@ -155,12 +188,12 @@ pub fn meter_row(m: &Meter) -> Div {
     div()
         .flex()
         .items_center()
-        .gap(px(8.))
+        .gap(space::S)
         .child(
             div()
                 .w(px(72.))
                 .flex_shrink_0()
-                .text_color(color(theme::MUTED))
+                .text_color(p().muted)
                 .child(m.label.clone()),
         )
         .child(meter(m.percent, m.ramp, 8.))
@@ -170,7 +203,6 @@ pub fn meter_row(m: &Meter) -> Div {
                 .flex_shrink_0()
                 .flex()
                 .justify_end()
-                .font_weight(FontWeight::MEDIUM)
                 .child(m.value.clone()),
         )
 }
@@ -179,13 +211,13 @@ pub fn core_row(m: &Meter) -> Div {
     div()
         .flex()
         .items_center()
-        .gap(px(6.))
-        .text_size(px(12.))
+        .gap(space::S)
+        .text_size(text::META)
         .child(
             div()
                 .w(px(22.))
                 .flex_shrink_0()
-                .text_color(color(theme::MUTED))
+                .text_color(p().muted)
                 .child(m.label.clone()),
         )
         .child(meter(m.percent, m.ramp, 6.))
@@ -195,42 +227,47 @@ pub fn core_row(m: &Meter) -> Div {
                 .flex_shrink_0()
                 .flex()
                 .justify_end()
-                .font_weight(FontWeight::MEDIUM)
                 .child(m.value.clone()),
         )
 }
 
+/// Per-core temperatures as a plain grid, like the CPU card's cores: the label muted, the reading in its
+/// temperature's color.
 pub fn chips(chips: &[Chip], columns: usize) -> Div {
+    let t = p();
     div()
         .grid()
         .grid_cols(columns as u16)
-        .gap(px(6.))
+        .gap_x(space::L)
+        .gap_y(space::XS)
+        .text_size(text::META)
         .children(chips.iter().map(|c| {
             div()
                 .flex()
                 .justify_between()
                 .items_baseline()
-                .gap(px(4.))
-                .px(px(8.))
-                .py(px(4.))
-                .rounded(px(8.))
-                .bg(alpha(theme::FG, 0.06))
-                .text_size(px(12.))
+                .gap(space::XS)
                 .child(
                     div()
                         .min_w(px(0.))
                         .truncate()
-                        .text_color(color(theme::MUTED))
+                        .text_color(t.muted)
                         .child(c.label.clone()),
                 )
                 .child(
                     div()
                         .flex_shrink_0()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(color(
-                            c.celsius.map_or(theme::FG, |t| ramp::at(ramp::TEMP, t)),
-                        ))
+                        .text_color(c.celsius.map_or(t.fg, |v| color(ramp::at(ramp::TEMP, v))))
                         .child(c.value.clone()),
                 )
         }))
+}
+
+/// A small round mark in a data color: the legend of a graph's series.
+pub fn mark(c: Rgb) -> Div {
+    div()
+        .size(px(6.))
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(color(c))
 }

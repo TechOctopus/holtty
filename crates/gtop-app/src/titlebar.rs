@@ -9,22 +9,20 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Bounds, BoxShadow, CursorStyle, Decorations, Div, FontWeight, HitboxBehavior,
-    MouseButton, Pixels, Point, ResizeEdge, Stateful, Tiling, Window, WindowControlArea, canvas,
-    div, hsla, point, prelude::*, px, size,
+    AnyElement, Bounds, BoxShadow, CursorStyle, Decorations, Div, HitboxBehavior, MouseButton,
+    Pixels, Point, ResizeEdge, Stateful, Tiling, Window, WindowControlArea, canvas, div, hsla,
+    point, prelude::*, px, size,
 };
-use gtop_core::ramp::{Rgb, theme};
+use gtop_core::ramp::Rgb;
 
 use crate::icons::icon;
-use crate::widgets::{alpha, color};
+use crate::theme::{self, p, space, text};
+use crate::widgets::color;
 
 pub const HEIGHT: Pixels = px(36.);
 /// Room the Linux frame leaves around the window for its shadow, which is also where it resizes from.
 const SHADOW: Pixels = px(10.);
 const ROUNDING: Pixels = px(10.);
-
-/// The bar's surface: a step above the black backdrop, the same as the cards.
-const BAR: Rgb = Rgb::hex(0x0b0b0b);
 
 /// Whether this window draws its own bar: always on macOS and Windows, on Linux when the compositor took
 /// our decorations.
@@ -36,15 +34,13 @@ pub fn shown(window: &Window) -> bool {
     }
 }
 
-pub struct Bar<'a> {
-    pub host: Option<&'a str>,
+pub struct Bar {
     /// Set while the left button is down on the bar, until the pointer moves and the drag begins.
     pub press: Rc<Cell<bool>>,
-    pub page: Option<&'static str>,
     pub stats: bool,
 }
 
-impl Bar<'_> {
+impl Bar {
     /// The bar; `on_stats` toggles the overlay with what gtop costs.
     pub fn element(
         self,
@@ -53,63 +49,32 @@ impl Bar<'_> {
     ) -> Stateful<Div> {
         let mac = cfg!(target_os = "macos");
         let windows = cfg!(target_os = "windows");
-        // The traffic lights sit at the left unless the window is fullscreen, where macOS hides them.
+        let t = p();
+        // Nothing but the window's controls and the stats toggle: the bar is only where the window is held.
+        // On macOS it leaves room for the traffic lights.
         let lead = if mac && !window.is_fullscreen() {
             px(78.)
         } else {
-            px(12.)
+            space::L
         };
-        let sep = || {
-            div()
-                .text_color(alpha(theme::MUTED, 0.5))
-                .child("/".to_string())
-        };
-        let mut crumbs = div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .min_w(px(0.))
-            .overflow_hidden()
-            .child(badge())
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("gtop".to_string()),
-            );
-        if let Some(host) = self.host {
-            crumbs = crumbs.child(sep()).child(
-                div()
-                    .truncate()
-                    .text_color(color(theme::MUTED))
-                    .child(host.to_string()),
-            );
-        }
-        if let Some(page) = self.page {
-            crumbs = crumbs
-                .child(sep())
-                .child(div().flex_shrink_0().child(page.to_string()));
-        }
 
+        let on = if self.stats { t.fg } else { t.muted };
+        let (hover, down) = (t.hover, t.pressed);
         let stats = div()
             .id("titlebar-stats")
             .flex()
             .items_center()
             .gap(px(6.))
-            .h(px(24.))
-            .px(px(8.))
-            .rounded(px(6.))
-            .text_size(px(12.))
-            .text_color(color(if self.stats { theme::FG } else { theme::MUTED }))
-            .when(self.stats, |b| b.bg(alpha(theme::FG, 0.1)))
+            .h(theme::CONTROL)
+            .px(space::S)
+            .rounded(theme::RADIUS)
+            .text_size(text::META)
+            .text_color(on)
+            .when(self.stats, |b| b.bg(t.selected))
             .cursor_pointer()
-            .hover(|s| s.bg(alpha(theme::FG, 0.08)))
-            .child(
-                icon(
-                    "pulse",
-                    color(if self.stats { theme::FG } else { theme::MUTED }),
-                )
-                .size(px(14.)),
-            )
+            .hover(move |s| s.bg(hover))
+            .active(move |s| s.bg(down))
+            .child(icon("pulse", on).size(theme::ICON_SMALL))
             .child("Stats".to_string())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(on_stats);
@@ -122,18 +87,17 @@ impl Bar<'_> {
             .h(HEIGHT)
             .w_full()
             .pl(lead)
-            .gap(px(8.))
-            .bg(color(BAR))
+            .gap(space::S)
+            .bg(t.bg)
             .border_b_1()
-            .border_color(alpha(Rgb::hex(0xffffff), 0.08))
-            .text_size(px(13.))
+            .border_color(t.border)
+            .text_size(text::UI)
             .window_control_area(WindowControlArea::Drag)
-            .child(crumbs)
             .child(div().flex_1())
             .child(stats);
 
         if mac {
-            return bar.pr(px(10.)).on_click(|ev, window, _| {
+            return bar.pr(space::S).on_click(|ev, window, _| {
                 if ev.click_count() == 2 {
                     window.titlebar_double_click();
                 }
@@ -178,49 +142,36 @@ impl Bar<'_> {
     }
 }
 
-/// The app's mark: the blue tile with a G, as in the icon.
-fn badge() -> Div {
-    div()
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .size(px(18.))
-        .rounded(px(5.))
-        .bg(color(Rgb::hex(0x0284c7)))
-        .text_size(px(11.))
-        .font_weight(FontWeight::BOLD)
-        .text_color(color(Rgb::hex(0xffffff)))
-        .child("G".to_string())
-}
-
 fn linux_controls(window: &Window) -> Div {
     let can = window.window_controls();
+    let t = p();
+    let (hover, down, fg) = (t.hover, t.pressed, t.fg);
     let button = |id: &'static str, glyph: &'static str, close: bool| {
         div()
             .id(id)
             .flex()
             .items_center()
             .justify_center()
-            .size(px(26.))
-            .rounded(px(6.))
+            .size(theme::CONTROL)
+            .rounded(theme::RADIUS)
             .cursor_pointer()
             .hover(move |s| {
                 if close {
-                    s.bg(alpha(Rgb::hex(0xe5484d), 0.9))
+                    s.bg(color(Rgb::hex(0xe5484d)))
                 } else {
-                    s.bg(alpha(theme::FG, 0.1))
+                    s.bg(hover)
                 }
             })
-            .child(icon(glyph, color(theme::FG)).size(px(14.)))
+            .active(move |s| if close { s.opacity(0.85) } else { s.bg(down) })
+            .child(icon(glyph, fg).size(theme::ICON_SMALL))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
     };
     let zoomed = window.is_maximized();
     div()
         .flex()
         .items_center()
-        .gap(px(4.))
-        .pl(px(4.))
+        .gap(space::XS)
+        .pl(space::XS)
         .when(can.minimize, |d| {
             d.child(
                 button("titlebar-min", "minimize", false)
@@ -245,6 +196,7 @@ fn linux_controls(window: &Window) -> Div {
 /// Windows' own shape for the controls: full-height, wide, close turning red. The system acts on them
 /// through the hit test, so they need no click handlers.
 fn windows_controls(window: &Window) -> Div {
+    let (hover, fg) = (p().hover, p().fg);
     let button = |id: &'static str, glyph: &'static str, area, close: bool| {
         div()
             .id(id)
@@ -258,16 +210,16 @@ fn windows_controls(window: &Window) -> Div {
                 if close {
                     s.bg(color(Rgb::hex(0xc42b1c)))
                 } else {
-                    s.bg(alpha(theme::FG, 0.08))
+                    s.bg(hover)
                 }
             })
-            .child(icon(glyph, color(theme::FG)).size(px(14.)))
+            .child(icon(glyph, fg).size(theme::ICON_SMALL))
     };
     let zoomed = window.is_maximized();
     div()
         .flex()
         .h_full()
-        .ml(px(4.))
+        .ml(space::XS)
         .child(button(
             "titlebar-min",
             "minimize",
@@ -307,8 +259,8 @@ pub fn frame(content: impl IntoElement, window: &mut Window) -> AnyElement {
         .size_full()
         .overflow_hidden()
         .cursor(CursorStyle::Arrow)
-        .bg(color(theme::BG))
-        .border_color(alpha(Rgb::hex(0xffffff), 0.12))
+        .bg(p().bg)
+        .border_color(p().control)
         .when(!tiling.top, |d| d.border_t_1())
         .when(!tiling.bottom, |d| d.border_b_1())
         .when(!tiling.left, |d| d.border_l_1())

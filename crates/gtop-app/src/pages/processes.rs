@@ -9,13 +9,14 @@ use gtop_core::procs::Process;
 use gtop_core::ramp;
 
 use super::kit::{
-    self, SUCCESS, VIOLET, WHITE, armed, card, cell, columns, dots, empty, fg, head, headline,
-    icon_button, muted, name_cell, row, small, tag, tool_button, top, uptime,
+    self, SUCCESS, VIOLET, armed, card, cell, columns, dots, empty, fg, head, headline,
+    icon_button, muted, name_cell, row, small, tag, tool_button, uptime,
 };
 use super::more;
 use crate::Dashboard;
 use crate::icons::icon;
-use crate::widgets::{alpha, color};
+use crate::theme::{self, p, space, text};
+use crate::widgets::color;
 
 pub const SHOWN: usize = 60;
 /// Column widths after the name: CPU, dots, memory, age, actions.
@@ -90,22 +91,20 @@ impl Dashboard {
         let top_value = items.first().map_or(0.0, |p| metric(p));
 
         let summary = card()
-            .child(top().child(div().ml_auto().child(kit::status(
-                if loaded { "Live" } else { "Loading" },
-                loaded.then_some(SUCCESS),
-                time,
-            ))))
-            .child(headline(
-                format!("{} CPU", percent(total)),
-                vec![
-                    format!("{} processes", list.len()),
-                    if threads > 0 { format!("{} threads", kit::group_digits(threads)) } else { String::new() },
-                ],
+            .child(kit::headed(
+                headline(
+                    if loaded { format!("{} CPU", percent(total)) } else { "– CPU".into() },
+                    vec![
+                        if loaded { format!("{} processes", list.len()) } else { String::new() },
+                        if threads > 0 { format!("{} threads", kit::group_digits(threads)) } else { String::new() },
+                    ],
+                ),
+                kit::status(if loaded { "Live" } else { "Loading" }, loaded.then_some(SUCCESS), time),
             ))
             .child(
                 div()
-                    .mt(px(6.))
-                    .text_size(px(12.))
+                    .mt(space::S)
+                    .text_size(text::META)
                     .text_color(muted())
                     .child(format!(
                         "CPU: share of all {cores:.0} cores over the last 2 seconds, so the rows add up to the CPU \
@@ -128,13 +127,13 @@ impl Dashboard {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(8.))
-            .mb(px(10.))
+            .gap(space::S)
+            .mb(space::M)
             .child(search(&view.filter, time, cx))
             .child(
                 div()
                     .flex()
-                    .gap(px(4.))
+                    .gap(space::XS)
                     .child(sort_button("sort-cpu", "CPU", Sort::Cpu, cx))
                     .child(sort_button("sort-mem", "Memory", Sort::Memory, cx)),
             )
@@ -179,12 +178,12 @@ impl Dashboard {
                 .border_t_1()
                 .border_color(kit::border())
                 .children(rows)
-                .when(!loaded, |el| el.child(empty("Loading")))
+                .when(!loaded, |el| el.child(kit::placeholder_rows(8)))
                 .when(loaded && items.is_empty(), |el| {
                     el.child(empty(if q.is_empty() {
-                        "Nothing here."
+                        "No processes to show."
                     } else {
-                        "No process matches."
+                        "No process matches this filter. Esc clears it."
                     }))
                 })
                 .when(items.len() > shown, |el| {
@@ -216,7 +215,7 @@ impl Dashboard {
             .min_w(px(0.))
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(space::S)
             .child(name_cell(
                 "cpu",
                 p.name.clone(),
@@ -240,7 +239,11 @@ impl Dashboard {
                 bytes(p.memory as f64)
             }))
             .child(small(COLS[3], uptime(p.age)))
-            .child(cell(COLS[4]).gap(px(2.)).child(self.quit_buttons(p, cx)));
+            .child(
+                cell(COLS[4])
+                    .gap(space::XXS)
+                    .child(self.quit_buttons(p, cx)),
+            );
         let mut lines = vec![about(Some(p.pid), &p.cmd)];
         let meta: Vec<String> = [
             if p.mine {
@@ -273,10 +276,14 @@ impl Dashboard {
 
     /// Quit (two presses), then Force quit if it does not; a dim icon when gtop will not quit it.
     pub(super) fn quit_buttons(&self, p: &Process, cx: &mut Context<Self>) -> Div {
-        let slot = div().flex().items_center().justify_end().gap(px(2.));
+        let slot = div().flex().items_center().justify_end().gap(space::XXS);
         let key = format!("p:{}:{}", p.pid, p.start);
         if p.blocked.is_some() {
-            return slot.child(icon_button(("blocked", p.pid as usize), "power", false));
+            return slot.child(kit::on_row_hover(icon_button(
+                ("blocked", p.pid as usize),
+                "power",
+                false,
+            )));
         }
         if self.quitting(&key) {
             return slot.child(tag("quitting", false));
@@ -308,9 +315,9 @@ impl Dashboard {
                 false,
             ))
         } else if force {
-            tool_button(id, None, "Force quit", false).text_color(color(kit::ERROR_FG))
+            tool_button(id, None, "Force quit", false).text_color(kit::error_fg())
         } else {
-            icon_button(id, "power", true)
+            kit::on_row_hover(icon_button(id, "power", true))
         };
         slot.child(button.on_click(on_click))
     }
@@ -320,7 +327,7 @@ impl Dashboard {
 pub fn about(pid: Option<u32>, text: &str) -> Div {
     div()
         .flex()
-        .gap(px(4.))
+        .gap(space::XS)
         .min_w(px(0.))
         .when_some(pid, |el, pid| {
             el.child(
@@ -336,25 +343,30 @@ pub fn about(pid: Option<u32>, text: &str) -> Div {
 /// The filter box. GPUI has no text field, so the page takes the keys typed while it is open.
 fn search(filter: &str, time: f32, cx: &mut Context<Dashboard>) -> impl IntoElement {
     let caret_on = (time * 1.6).fract() < 0.6;
+    let t = p();
     div()
         .flex()
         .flex_1()
         .min_w(px(240.))
         .items_center()
-        .gap(px(8.))
-        .h(px(32.))
+        .gap(space::S)
+        .h(theme::FIELD)
         .px(px(10.))
-        .rounded(px(8.))
+        .rounded(theme::RADIUS)
         .border_1()
-        .border_color(alpha(WHITE, 0.11))
-        .bg(alpha(WHITE, 0.035))
-        .child(icon("search", muted()))
+        .border_color(if filter.is_empty() {
+            t.control
+        } else {
+            t.accent
+        })
+        .bg(t.control_bg)
+        .child(icon("search", p().faint))
         .child(if filter.is_empty() {
             div()
                 .flex()
                 .items_center()
                 .flex_1()
-                .text_color(muted())
+                .text_color(p().faint)
                 .child(caret(caret_on))
                 .child("Type to filter by name, command, PID or user")
         } else {
@@ -370,6 +382,7 @@ fn search(filter: &str, time: f32, cx: &mut Context<Dashboard>) -> impl IntoElem
             el.child(
                 icon_button("clear-filter", "close", true)
                     .size(px(22.))
+                    .mr(px(-6.))
                     .on_click(cx.listener(|d, _: &ClickEvent, _, cx| {
                         d.pages.procs.filter.clear();
                         cx.notify();
@@ -384,5 +397,5 @@ fn caret(on: bool) -> Div {
         .h(px(15.))
         .mr(px(1.))
         .flex_shrink_0()
-        .bg(if on { fg() } else { alpha(WHITE, 0.0) })
+        .bg(if on { fg() } else { gpui::transparent_black() })
 }

@@ -12,14 +12,16 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use gpui::{ClickEvent, Context, Div, FontWeight, IntoElement, Pixels, Size, div, prelude::*, px};
+use gpui::{
+    Animation, AnimationExt, BoxShadow, ClickEvent, Context, Div, FontWeight, IntoElement, Pixels,
+    Size, div, ease_out_quint, point, prelude::*, px,
+};
 use gtop_core::Snapshot;
 use gtop_core::format::bytes;
 use gtop_core::procs::{self, Group, Process, Processes, Ram};
-use gtop_core::ramp::theme;
 
 use crate::Dashboard;
-use crate::widgets::{alpha, color};
+use crate::theme::{self, p, space, text};
 
 pub use disk::DiskView;
 use kit::{border, icon_button};
@@ -327,30 +329,32 @@ impl Dashboard {
             Page::Disk => self.disk_page(snap, time, cx),
         };
         let (vw, vh) = (f32::from(viewport.width), f32::from(viewport.height));
+        let t = p();
+        // The title lines up with the cards' left edge and the close button's glyph with their right edge.
         let head = div()
             .flex()
+            .flex_shrink_0()
             .items_center()
             .justify_between()
-            .gap(px(12.))
-            .py(px(12.))
-            .pr(px(12.))
-            .pl(px(20.))
+            .gap(space::M)
+            .h(px(48.))
+            .pl(space::L)
+            .pr(px(10.))
             .border_b_1()
             .border_color(border())
-            .child(
-                div()
-                    .text_size(px(15.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(page.title()),
-            )
+            .child(div().font_weight(FontWeight::MEDIUM).child(page.title()))
             .child(
                 icon_button("page-close", "close", true)
-                    .size(px(32.))
+                    .tooltip(kit::tip("Close (Esc)"))
                     .on_click(cx.listener(|d, _: &ClickEvent, _, cx| {
                         d.close();
                         cx.notify();
                     })),
             );
+        let fade = || {
+            Animation::new(std::time::Duration::from_millis(theme::FADE_MS))
+                .with_easing(ease_out_quint())
+        };
         Some(
             div()
                 .absolute()
@@ -367,12 +371,15 @@ impl Dashboard {
                         .top_0()
                         .left_0()
                         .size_full()
-                        .bg(alpha(theme::BG, 0.7))
+                        .bg(t.scrim)
                         .occlude()
                         .on_click(cx.listener(|d, _: &ClickEvent, _, cx| {
                             d.close();
                             cx.notify();
-                        })),
+                        }))
+                        .with_animation(("backdrop-in", page as usize), fade(), |el, k| {
+                            el.opacity(k)
+                        }),
                 )
                 .child(
                     div()
@@ -382,11 +389,18 @@ impl Dashboard {
                         .h(px((vh - 48.).max(200.)))
                         .flex()
                         .flex_col()
-                        .rounded(px(12.))
+                        .overflow_hidden()
+                        .rounded(theme::SURFACE_RADIUS)
                         .border_1()
-                        .border_color(border())
-                        .bg(color(theme::CARD))
-                        .text_size(px(13.))
+                        .border_color(t.control)
+                        .bg(t.bg)
+                        .shadow(vec![BoxShadow {
+                            color: t.shadow,
+                            offset: point(px(0.), px(24.)),
+                            blur_radius: px(64.),
+                            spread_radius: px(-20.),
+                        }])
+                        .text_size(text::UI)
                         .child(head)
                         .child(
                             div()
@@ -394,9 +408,10 @@ impl Dashboard {
                                 .flex_1()
                                 .min_h(px(0.))
                                 .overflow_y_scroll()
-                                .p(px(16.))
-                                .child(body.flex().flex_col().gap(px(12.))),
-                        ),
+                                .p(space::L)
+                                .child(body.flex().flex_col().gap(space::M)),
+                        )
+                        .with_animation(("page-in", page as usize), fade(), |el, k| el.opacity(k)),
                 ),
         )
     }
@@ -465,7 +480,7 @@ fn more(
     on: impl Fn(&mut Dashboard) + 'static,
     cx: &mut Context<Dashboard>,
 ) -> impl IntoElement {
-    div().flex().justify_center().mt(px(10.)).child(
+    div().flex().justify_center().mt(space::M).child(
         kit::tool_button(id, None, format!("Show {} more", left.min(step)), false).on_click(
             cx.listener(move |d, _: &ClickEvent, _, cx| {
                 on(d);

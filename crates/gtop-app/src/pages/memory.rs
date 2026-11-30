@@ -21,14 +21,15 @@ use gtop_core::ramp::Rgb;
 use gtop_core::storage::{self, Usage};
 
 use super::kit::{
-    self, SUCCESS, WARNING, WARNING_FG, armed, card, cell, columns, dots, empty, fg, head,
-    headline, icon_button, muted, name_cell, rich, row, selected, small, subhead, swatch, tag,
-    tool_button, top, uptime,
+    self, SUCCESS, WARNING, armed, card, cell, columns, dots, empty, fg, head, headline,
+    icon_button, muted, name_cell, rich, row, selected, small, subhead, swatch, tag, tool_button,
+    uptime, warning_fg,
 };
 use super::more;
 use super::processes::about;
 use crate::Dashboard;
 use crate::dots::{Bar, Piece, Probe};
+use crate::theme::{self, space, text};
 use crate::widgets::color;
 
 const SHOWN: usize = 40;
@@ -272,10 +273,16 @@ impl Dashboard {
     pub(super) fn memory_page(&self, _snap: &Snapshot, time: f32, cx: &mut Context<Self>) -> Div {
         let feed = self.pages.feed.as_ref();
         let Some(ram) = feed.and_then(|f| f.ram.as_ref()) else {
+            // The page's shape while the first reading comes in, so it fills in without moving.
             return div()
-                .child(card().child(
-                    top().child(div().ml_auto().child(kit::status("Loading", None, time))),
-                ));
+                .flex()
+                .flex_col()
+                .gap(space::M)
+                .child(card().child(kit::headed(
+                    headline("– used", Vec::new()),
+                    kit::status("Loading", None, time),
+                )))
+                .child(card().child(kit::placeholder_rows(8)));
         };
         let groups = feed.map_or(&[][..], |f| f.groups.as_slice());
         let v = &self.pages.mem;
@@ -286,7 +293,7 @@ impl Dashboard {
                 div()
                     .flex()
                     .items_start()
-                    .gap(px(12.))
+                    .gap(space::M)
                     .child(self.memory_categories(ram, cx))
                     .child(self.memory_browser(ram, groups, v, cx)),
             )
@@ -383,20 +390,22 @@ impl Dashboard {
                 )
         };
         card()
-            .child(top().child(div().ml_auto().child(kit::status(
-                pressure_text(ram.pressure),
-                Some(if warn { WARNING } else { SUCCESS }),
-                time,
-            ))))
-            .child(headline(
-                format!("{} used", bytes(ram.used as f64)),
-                vec![
-                    format!("of {}", bytes(ram.total as f64)),
-                    format!("{} available", bytes(ram.available as f64)),
-                    format!("{} in use", kit::share(ram.used as f64, ram.total as f64)),
-                ],
+            .child(kit::headed(
+                headline(
+                    format!("{} used", bytes(ram.used as f64)),
+                    vec![
+                        format!("of {}", bytes(ram.total as f64)),
+                        format!("{} available", bytes(ram.available as f64)),
+                        format!("{} in use", kit::share(ram.used as f64, ram.total as f64)),
+                    ],
+                ),
+                kit::status(
+                    pressure_text(ram.pressure),
+                    Some(if warn { WARNING } else { SUCCESS }),
+                    time,
+                ),
             ))
-            .child(div().mt(px(12.)).child(bar(
+            .child(div().mt(space::M).child(bar(
                 "ram-bar",
                 ram_pieces,
                 ram.total,
@@ -409,18 +418,18 @@ impl Dashboard {
                 div()
                     .flex()
                     .justify_between()
-                    .mt(px(8.))
-                    .text_size(px(11.))
+                    .mt(space::S)
+                    .text_size(text::MICRO)
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(muted())
                     .child("Swap")
                     .child(
                         div()
-                            .when(swap_share >= 95, |el| el.text_color(color(WARNING_FG)))
+                            .when(swap_share >= 95, |el| el.text_color(warning_fg()))
                             .child(swap_text),
                     ),
             )
-            .child(div().mt(px(2.)).child(bar(
+            .child(div().mt(space::XXS).child(bar(
                 "swap-bar",
                 swap_pieces,
                 ram.swap_total,
@@ -432,7 +441,7 @@ impl Dashboard {
             .child(
                 div()
                     .min_h(px(18.))
-                    .text_size(px(12.))
+                    .text_size(text::META)
                     .child(caption.unwrap_or_default()),
             )
     }
@@ -446,10 +455,10 @@ impl Dashboard {
                 .id(("mem-cat", i))
                 .flex()
                 .items_center()
-                .gap(px(8.))
+                .gap(space::S)
                 .h(px(32.))
-                .px(px(8.))
-                .rounded(px(8.))
+                .px(space::S)
+                .rounded(theme::RADIUS)
                 .cursor_pointer()
                 .text_color(if on { fg() } else { muted() })
                 .when(on, |el| {
@@ -483,14 +492,14 @@ impl Dashboard {
         card()
             .w(px(380.))
             .flex_shrink_0()
-            .px(px(8.))
-            .py(px(12.))
+            .px(space::S)
+            .py(space::M)
             .child(
                 div()
                     .flex()
-                    .gap(px(8.))
+                    .gap(space::S)
                     .pl(px(18.))
-                    .pr(px(8.))
+                    .pr(space::S)
                     .child(subhead("Categories").flex_1())
                     .child(cell(70.).child(subhead("RAM").mx(px(0.))))
                     .child(cell(64.).child(subhead("Swap").mx(px(0.))))
@@ -499,9 +508,9 @@ impl Dashboard {
             .child(div().flex().flex_col().gap(px(1.)).children(rows))
             .child(
                 div()
-                    .mt(px(10.))
-                    .mx(px(8.))
-                    .text_size(px(11.))
+                    .mt(space::M)
+                    .mx(space::S)
+                    .text_size(text::MICRO)
                     .text_color(muted())
                     .child(format!(
                         "{} completely unused. Cache counts as available too: the system hands it to apps when \
@@ -540,7 +549,7 @@ impl Dashboard {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(2.))
+            .gap(space::XXS)
             .min_w(px(0.))
             .child(
                 crumb(
@@ -587,21 +596,26 @@ impl Dashboard {
             .flex()
             .flex_shrink_0()
             .items_baseline()
-            .gap(px(10.))
+            .gap(space::M)
             .child(
                 div()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .font_weight(gpui::FontWeight::MEDIUM)
                     .child(bytes(place_ram as f64)),
             )
-            .child(div().text_size(px(12.)).text_color(muted()).child(format!(
-                "{} of RAM{}",
-                kit::share(place_ram as f64, ram.total as f64),
-                if place_swap > 0 {
-                    format!(" · {} in swap", bytes(place_swap as f64))
-                } else {
-                    String::new()
-                }
-            )));
+            .child(
+                div()
+                    .text_size(text::META)
+                    .text_color(muted())
+                    .child(format!(
+                        "{} of RAM{}",
+                        kit::share(place_ram as f64, ram.total as f64),
+                        if place_swap > 0 {
+                            format!(" · {} in swap", bytes(place_swap as f64))
+                        } else {
+                            String::new()
+                        }
+                    )),
+            );
         let at_top = v.open.is_none() && v.files.is_empty();
         let mut b = card()
             .flex_1()
@@ -611,7 +625,7 @@ impl Dashboard {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(12.))
+                    .gap(space::M)
                     .min_h(px(20.))
                     .child(crumbs)
                     .child(meta),
@@ -619,9 +633,9 @@ impl Dashboard {
             .when(at_top, |el| {
                 el.child(
                     div()
-                        .mt(px(4.))
+                        .mt(space::XS)
                         .mx(px(6.))
-                        .text_size(px(12.))
+                        .text_size(text::META)
                         .text_color(muted())
                         .child(cat.blurb),
                 )
@@ -715,16 +729,16 @@ impl Dashboard {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(space::S)
                     .min_h(px(28.))
-                    .mt(px(10.))
+                    .mt(space::M)
                     .child(
                         div()
                             .mr_auto()
                             .pl(px(6.))
-                            .text_size(px(12.))
+                            .text_size(text::META)
                             .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(color(WARNING_FG))
+                            .text_color(warning_fg())
                             .child(if flagged_count.0 > 0 {
                                 format!(
                                     "{} flagged · {}",
@@ -746,7 +760,7 @@ impl Dashboard {
             );
         }
         if total_rows > 0 {
-            b = b.child(div().mt(px(8.)).child(head(&[
+            b = b.child(div().mt(space::S).child(head(&[
                 ("Name", 0.),
                 ("RAM", COLS[0]),
                 ("", COLS[1]),
@@ -756,7 +770,7 @@ impl Dashboard {
                 ("", COLS[5]),
             ])));
         } else {
-            b = b.child(div().mt(px(8.)));
+            b = b.child(div().mt(space::S));
         }
         let empty_text = if v.flagged {
             "Nothing flagged here."
@@ -798,7 +812,7 @@ impl Dashboard {
             .min_w(px(0.))
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(space::S)
             .child(
                 div()
                     .id(gpui::ElementId::Name(format!("open-{}", g.id).into()))
@@ -871,11 +885,11 @@ impl Dashboard {
             return slot;
         }
         if g.blocked.is_some() {
-            return slot.child(icon_button(
+            return slot.child(kit::on_row_hover(icon_button(
                 gpui::ElementId::Name(format!("gblocked-{}", g.id).into()),
                 "power",
                 false,
-            ));
+            )));
         }
         let key = format!("g:{}", g.id);
         if self.quitting(&key) {
@@ -907,9 +921,9 @@ impl Dashboard {
                 false,
             ))
         } else if force {
-            tool_button(id, None, "Force quit", false).text_color(color(kit::ERROR_FG))
+            tool_button(id, None, "Force quit", false).text_color(kit::error_fg())
         } else {
-            icon_button(id, "power", true)
+            kit::on_row_hover(icon_button(id, "power", true))
         };
         slot.child(button.on_click(on_click))
     }
@@ -928,7 +942,7 @@ impl Dashboard {
             .min_w(px(0.))
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(space::S)
             .child(name_cell("cpu", p.name.clone(), fg()));
         if flag.is_some() {
             name = name.child(tag("in swap", false));
@@ -1026,8 +1040,12 @@ impl Dashboard {
                 }),
             ))
             .child(
-                cell(COLS[5]).child(icon_button(("mem-reveal", k), "files", true).on_click(
-                    cx.listener(move |_, _: &ClickEvent, _, cx| cx.open_with_system(&reveal)),
+                cell(COLS[5]).child(kit::on_row_hover(
+                    icon_button(("mem-reveal", k), "files", true)
+                        .tooltip(kit::tip("Show in the file manager"))
+                        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                            cx.open_with_system(&reveal)
+                        })),
                 )),
             );
         let mut lines = Vec::new();
@@ -1071,14 +1089,14 @@ pub fn crumb(
         .id(id)
         .flex()
         .items_center()
-        .gap(px(8.))
-        .h(px(28.))
+        .gap(space::S)
+        .h(theme::CONTROL)
         .px(px(6.))
-        .rounded(px(8.))
+        .rounded(theme::RADIUS)
         .max_w(px(280.))
         .cursor_pointer()
         .text_color(if current { fg() } else { muted() })
-        .when(current, |el| el.font_weight(gpui::FontWeight::SEMIBOLD))
+        .when(current, |el| el.font_weight(gpui::FontWeight::MEDIUM))
         .hover(|s| s.bg(kit::selected()))
         .when_some(tone, |el, t| el.child(swatch(t)))
         .child(div().truncate().child(label.into()))
