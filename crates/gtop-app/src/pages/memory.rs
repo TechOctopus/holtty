@@ -35,6 +35,10 @@ use crate::widgets::color;
 const SHOWN: usize = 40;
 /// Column widths after the name: RAM, dots, share, swap, age, actions.
 const COLS: [f32; 6] = [72., 84., 36., 72., 40., 66.];
+/// The Categories card's width beside the list.
+const SIDE: f32 = 380.;
+/// The least the list needs beside the categories: a readable name, the columns and the card's padding.
+const BROWSER_MIN: f32 = 640.;
 const MIB: u64 = 1024 * 1024;
 
 /// The RAM disks (/tmp, /dev/shm, your runtime folder) measured, for Files in RAM.
@@ -270,7 +274,13 @@ fn pressure_text(p: Option<f32>) -> String {
 }
 
 impl Dashboard {
-    pub(super) fn memory_page(&self, _snap: &Snapshot, time: f32, cx: &mut Context<Self>) -> Div {
+    pub(super) fn memory_page(
+        &self,
+        _snap: &Snapshot,
+        time: f32,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let feed = self.pages.feed.as_ref();
         let Some(ram) = feed.and_then(|f| f.ram.as_ref()) else {
             // The page's shape while the first reading comes in, so it fills in without moving.
@@ -286,15 +296,18 @@ impl Dashboard {
         };
         let groups = feed.map_or(&[][..], |f| f.groups.as_slice());
         let v = &self.pages.mem;
+        // Categories beside the list, or above it when the window is too narrow for both.
+        let wide = width >= SIDE + f32::from(space::M) + BROWSER_MIN;
         div()
             .child(self.memory_summary(ram, time, cx))
             .children(self.note_line())
             .child(
                 div()
                     .flex()
-                    .items_start()
+                    .when(wide, |el| el.items_start())
+                    .when(!wide, |el| el.flex_col())
                     .gap(space::M)
-                    .child(self.memory_categories(ram, cx))
+                    .child(self.memory_categories(ram, wide, cx))
                     .child(self.memory_browser(ram, groups, v, cx)),
             )
     }
@@ -446,7 +459,7 @@ impl Dashboard {
             )
     }
 
-    fn memory_categories(&self, ram: &Ram, cx: &mut Context<Self>) -> Div {
+    fn memory_categories(&self, ram: &Ram, wide: bool, cx: &mut Context<Self>) -> Div {
         let v = &self.pages.mem;
         let biggest = ram.sizes.iter().copied().max().unwrap_or(1).max(1) as f64;
         let rows = RAM_CATEGORIES.iter().enumerate().map(|(i, c)| {
@@ -490,8 +503,7 @@ impl Dashboard {
                 .child(dots(ram.sizes[i] as f64, biggest, c.color, 5.))
         });
         card()
-            .w(px(380.))
-            .flex_shrink_0()
+            .when(wide, |el| el.w(px(SIDE)).flex_shrink_0())
             .px(space::S)
             .py(space::M)
             .child(

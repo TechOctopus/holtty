@@ -1,9 +1,12 @@
 //! The pieces the pages are built from: cards, the headline, tool and icon buttons, tags, round-dot meters,
 //! list rows and their extra lines. Colors and sizes all come from [`crate::theme`].
 
+use std::ops::Range;
+
 use gpui::{
-    AnimationExt, Bounds, BoxShadow, Div, ElementId, FontWeight, Hsla, IntoElement, Pixels,
-    SharedString, Stateful, Window, canvas, div, fill, point, prelude::*, px, size,
+    AnimationExt, Bounds, BoxShadow, Div, ElementId, FontWeight, HighlightStyle, Hsla, IntoElement,
+    Pixels, SharedString, Stateful, StyledText, Window, canvas, div, fill, point, prelude::*, px,
+    size,
 };
 use gtop_core::ramp::Rgb;
 
@@ -301,7 +304,9 @@ pub fn row(main: Div, lines: Vec<Div>) -> Div {
                     .flex()
                     .flex_col()
                     .gap(space::XXS)
+                    .min_w(px(0.))
                     .pl(px(30.))
+                    .pr(px(6.))
                     .pb(px(6.))
                     .text_size(text::META)
                     .text_color(muted())
@@ -400,23 +405,34 @@ pub fn head(labels: &[(&str, f32)]) -> Div {
     h
 }
 
-/// A line of text with a few bold words: `[("in ", false), ("src/", true)]`.
+/// A line of text with a few bold words: `[("in", false), ("src/", true)]`. One paragraph, so a long path
+/// wraps (at its slashes) inside the line rather than running past it.
 pub fn rich(parts: Vec<(String, bool)>) -> Div {
-    div().flex().flex_wrap().gap_x(space::XS).children(
-        parts
-            .into_iter()
-            .filter(|(t, _)| !t.is_empty())
-            .map(|(t, bold)| {
-                if bold {
-                    div()
-                        .text_color(fg())
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(t)
-                } else {
-                    div().child(t)
-                }
-            }),
-    )
+    let (text, runs) = rich_text(parts);
+    div()
+        .min_w(px(0.))
+        .child(StyledText::new(text).with_highlights(runs))
+}
+
+/// The text of [`rich`] and its bold runs, for a paragraph that adds more (a link) before it is drawn.
+pub fn rich_text(parts: Vec<(String, bool)>) -> (String, Vec<(Range<usize>, HighlightStyle)>) {
+    let mut text = String::new();
+    let mut runs = Vec::new();
+    for (t, strong) in parts.into_iter().filter(|(t, _)| !t.is_empty()) {
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        if strong {
+            let style = HighlightStyle {
+                color: Some(fg()),
+                font_weight: Some(FontWeight::MEDIUM),
+                ..Default::default()
+            };
+            runs.push((text.len()..text.len() + t.len(), style));
+        }
+        text.push_str(&t);
+    }
+    (text, runs)
 }
 
 /// A grey note in a list ("Nothing here.", "Measuring this folder…").

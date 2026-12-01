@@ -323,12 +323,15 @@ impl Dashboard {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let page = self.pages.page?;
+        let (vw, vh) = (f32::from(viewport.width), f32::from(viewport.height));
+        let page_w = (vw - 32.).min(1280.);
+        // What the body has for its cards: the page less its border and padding.
+        let width = page_w - 2. - 2. * f32::from(space::L);
         let body = match page {
             Page::Processes => self.processes_page(time, cx),
-            Page::Memory => self.memory_page(snap, time, cx),
-            Page::Disk => self.disk_page(snap, time, cx),
+            Page::Memory => self.memory_page(snap, time, width, cx),
+            Page::Disk => self.disk_page(snap, time, width, cx),
         };
-        let (vw, vh) = (f32::from(viewport.width), f32::from(viewport.height));
         let t = p();
         // The title lines up with the cards' left edge and the close button's glyph with their right edge.
         let head = div()
@@ -385,7 +388,7 @@ impl Dashboard {
                     div()
                         .id("page")
                         .occlude()
-                        .w(px((vw - 32.).min(1280.)))
+                        .w(px(page_w))
                         .h(px((vh - 48.).max(200.)))
                         .flex()
                         .flex_col()

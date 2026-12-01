@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use gpui::{ClickEvent, Context, Div, ElementId, MouseMoveEvent, div, prelude::*, px};
+use gpui::{ClickEvent, Context, Div, MouseMoveEvent, div, prelude::*, px};
 use gtop_core::Snapshot;
 use gtop_core::drives::{self, Drive};
 use gtop_core::du::{self, Entry, Progress, Tree};
@@ -38,6 +38,10 @@ const KEEP_TREE: Duration = Duration::from_secs(5 * 60);
 const SHOWN: usize = 40;
 /// Column widths after the name: size, dots, share, age, actions.
 const COLS: [f32; 5] = [78., 84., 40., 44., 62.];
+/// The Categories card's width beside the folders.
+const SIDE: f32 = 360.;
+/// The least the folders need beside the categories: a readable name, the columns and the card's padding.
+const BROWSER_MIN: f32 = 560.;
 /// Not measured yet, while a first scan runs.
 const UNMEASURED: Rgb = Rgb::hex(0x5a5a5a);
 
@@ -880,7 +884,13 @@ impl DiskView {
 }
 
 impl Dashboard {
-    pub(super) fn disk_page(&self, snap: &Snapshot, time: f32, cx: &mut Context<Self>) -> Div {
+    pub(super) fn disk_page(
+        &self,
+        snap: &Snapshot,
+        time: f32,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let v = &self.pages.disk;
         let Some(d) = &snap.disk else {
             return div().child(card().child(top().child(div().ml_auto().child(kit::status(
@@ -1064,20 +1074,28 @@ impl Dashboard {
                     .map(|why| kit::aside("lock", &format!("{why}.")).mt(space::XS)),
             );
 
+        // Categories beside the folders, or above them when the window is too narrow for both.
+        let wide = width >= SIDE + f32::from(space::M) + BROWSER_MIN;
         div()
             .child(summary_card)
             .children(v.note.as_ref().map(|(text, error)| kit::note(text, *error)))
             .child(
                 div()
                     .flex()
-                    .items_start()
+                    .when(wide, |el| el.items_start())
+                    .when(!wide, |el| el.flex_col())
                     .gap(space::M)
-                    .child(self.disk_categories(summary, cx))
+                    .child(self.disk_categories(summary, wide, cx))
                     .child(self.disk_browser(summary, space_total, cx)),
             )
     }
 
-    fn disk_categories(&self, summary: Option<&Summary>, cx: &mut Context<Self>) -> Div {
+    fn disk_categories(
+        &self,
+        summary: Option<&Summary>,
+        wide: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let v = &self.pages.disk;
         let biggest = summary
             .map_or(1, |s| s.sizes.iter().copied().max().unwrap_or(1))
@@ -1121,12 +1139,19 @@ impl Dashboard {
         });
         let blocked = summary.map_or(0, |s| s.blocked);
         card()
-            .w(px(360.))
-            .flex_shrink_0()
+            .when(wide, |el| el.w(px(SIDE)).flex_shrink_0())
             .px(space::S)
             .py(space::M)
             .child(subhead("Categories"))
-            .child(div().flex().flex_col().gap(px(1.)).children(rows))
+            .child(
+                div()
+                    .flex()
+                    // Above the folders, two to a line, so the card stays short.
+                    .when(wide, |el| el.flex_col())
+                    .when(!wide, |el| el.grid().grid_cols(2).gap_x(space::M))
+                    .gap_y(px(1.))
+                    .children(rows),
+            )
             .when(blocked > 0, |el| {
                 el.child(
                     div()
@@ -1263,6 +1288,7 @@ impl Dashboard {
             b = b.child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(space::S)
                     .min_h(px(28.))
@@ -1420,6 +1446,7 @@ impl Dashboard {
         let mut name_col = div()
             .flex_1()
             .min_w(px(0.))
+            .overflow_hidden()
             .flex()
             .items_center()
             .gap(space::S)
@@ -1465,51 +1492,61 @@ impl Dashboard {
         }
         if let Some(c) = &line.culprit {
             if let Some(last) = c.chain.last() {
-                let path = line.path.clone();
-                lines.push(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_x(space::XS)
-                        .child(rich(vec![
-                            ("└ mostly in".into(), false),
-                            (relative(&last.path, &line.path, last.dir), true),
-                            (
-                                format!(
-                                    "{} · {}",
-                                    bytes(last.size as f64),
-                                    kit::share(last.size as f64, line.size as f64)
-                                ),
-                                false,
-                            ),
-                        ]))
-                        .when(line.open.is_some(), |el| {
-                            el.child(
-                                div()
-                                    .id(ElementId::Name(format!("go-{k}").into()))
-                                    .ml(px(6.))
-                                    .text_color(fg())
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .underline()
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |d, _: &ClickEvent, _, cx| {
-                                        let line = d
-                                            .pages
-                                            .disk
-                                            .lines()
-                                            .0
-                                            .into_iter()
-                                            .find(|l| l.path == path && l.count == 0);
-                                        if let Some(l) = line {
-                                            d.pages.disk.go_there(&l);
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .child("Go there"),
-                            )
+                let (mut text, mut runs) = kit::rich_text(vec![
+                    ("└ mostly in".into(), false),
+                    (relative(&last.path, &line.path, last.dir), true),
+                    (
+                        format!(
+                            "{} · {}",
+                            bytes(last.size as f64),
+                            kit::share(last.size as f64, line.size as f64)
+                        ),
+                        false,
+                    ),
+                ]);
+                // "Go there" ends the same paragraph, so the line wraps as one piece of text.
+                let link = line.open.is_some().then(|| {
+                    text.push_str("   ");
+                    let at = text.len()..text.len() + "Go there".len();
+                    text.push_str("Go there");
+                    let style = gpui::HighlightStyle {
+                        color: Some(fg()),
+                        font_weight: Some(gpui::FontWeight::MEDIUM),
+                        underline: Some(gpui::UnderlineStyle {
+                            thickness: px(1.),
+                            ..Default::default()
                         }),
-                );
+                        ..Default::default()
+                    };
+                    runs.push((at.clone(), style));
+                    at
+                });
+                let styled = gpui::StyledText::new(text).with_highlights(runs);
+                lines.push(div().min_w(px(0.)).child(match link {
+                    Some(at) => {
+                        let path = line.path.clone();
+                        let this = cx.entity().downgrade();
+                        gpui::InteractiveText::new(("go", k), styled)
+                            .on_click(vec![at], move |_, _, cx| {
+                                this.update(cx, |d, cx| {
+                                    let line = d
+                                        .pages
+                                        .disk
+                                        .lines()
+                                        .0
+                                        .into_iter()
+                                        .find(|l| l.path == path && l.count == 0);
+                                    if let Some(l) = line {
+                                        d.pages.disk.go_there(&l);
+                                    }
+                                    cx.notify();
+                                })
+                                .ok();
+                            })
+                            .into_any_element()
+                    }
+                    None => styled.into_any_element(),
+                }));
             } else if c.top.len() > 1 {
                 let mut parts = vec![("└ spread over".to_string(), false)];
                 for (i, t) in c.top.iter().enumerate() {
