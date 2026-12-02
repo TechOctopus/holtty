@@ -39,7 +39,7 @@ pub struct Stats {
 impl Stats {
     pub fn new() -> Self {
         Stats {
-            shown: true,
+            shown: false,
             frames: VecDeque::new(),
             build_ms: 0.0,
             begun: Rc::default(),

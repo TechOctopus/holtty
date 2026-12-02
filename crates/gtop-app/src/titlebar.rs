@@ -37,47 +37,21 @@ pub fn shown(window: &Window) -> bool {
 pub struct Bar {
     /// Set while the left button is down on the bar, until the pointer moves and the drag begins.
     pub press: Rc<Cell<bool>>,
-    pub stats: bool,
 }
 
 impl Bar {
-    /// The bar; `on_stats` toggles the overlay with what gtop costs.
-    pub fn element(
-        self,
-        window: &Window,
-        on_stats: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
-    ) -> Stateful<Div> {
+    /// The bar.
+    pub fn element(self, window: &Window) -> Stateful<Div> {
         let mac = cfg!(target_os = "macos");
         let windows = cfg!(target_os = "windows");
         let t = p();
-        // Nothing but the window's controls and the stats toggle: the bar is only where the window is held.
+        // Nothing but the window's controls: the bar is only where the window is held.
         // On macOS it leaves room for the traffic lights.
         let lead = if mac && !window.is_fullscreen() {
             px(78.)
         } else {
             space::L
         };
-
-        let on = if self.stats { t.fg } else { t.muted };
-        let (hover, down) = (t.hover, t.pressed);
-        let stats = div()
-            .id("titlebar-stats")
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .h(theme::CONTROL)
-            .px(space::S)
-            .rounded(theme::RADIUS)
-            .text_size(text::META)
-            .text_color(on)
-            .when(self.stats, |b| b.bg(t.selected))
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover))
-            .active(move |s| s.bg(down))
-            .child(icon("pulse", on).size(theme::ICON_SMALL))
-            .child("Stats".to_string())
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(on_stats);
 
         let bar = div()
             .id("titlebar")
@@ -93,8 +67,7 @@ impl Bar {
             .border_color(t.border)
             .text_size(text::UI)
             .window_control_area(WindowControlArea::Drag)
-            .child(div().flex_1())
-            .child(stats);
+            .child(div().flex_1());
 
         if mac {
             return bar.pr(space::S).on_click(|ev, window, _| {

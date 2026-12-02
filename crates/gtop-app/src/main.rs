@@ -157,20 +157,14 @@ impl Render for Dashboard {
         let bar = titlebar::shown(window).then(|| {
             titlebar::Bar {
                 press: self.press.clone(),
-                stats: self.stats.shown,
             }
-            .element(
-                window,
-                cx.listener(|d, _: &ClickEvent, _, cx| {
-                    d.stats.shown = !d.stats.shown;
-                    cx.notify();
-                }),
-            )
+            .element(window)
         });
         let shell = theme::tabular(div())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|d, ev: &KeyDownEvent, _, cx| {
                 let k = &ev.keystroke;
+                // F12 is for developers: the overlay is hidden until it is pressed.
                 if k.key == "f12" {
                     d.stats.shown = !d.stats.shown;
                     cx.notify();

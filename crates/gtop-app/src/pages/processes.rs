@@ -9,8 +9,8 @@ use gtop_core::procs::Process;
 use gtop_core::ramp;
 
 use super::kit::{
-    self, SUCCESS, VIOLET, armed, card, cell, columns, dots, empty, fg, head, headline,
-    icon_button, muted, name_cell, row, small, tag, tool_button, uptime,
+    self, VIOLET, armed, card, cell, columns, dots, empty, fg, head, headline, icon_button, muted,
+    name_cell, row, small, tag, tool_button, uptime,
 };
 use super::more;
 use crate::Dashboard;
@@ -99,7 +99,7 @@ impl Dashboard {
                         if threads > 0 { format!("{} threads", kit::group_digits(threads)) } else { String::new() },
                     ],
                 ),
-                kit::status(if loaded { "Live" } else { "Loading" }, loaded.then_some(SUCCESS), time),
+                if loaded { div() } else { kit::status("Loading", None, time) },
             ))
             .child(
                 div()

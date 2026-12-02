@@ -264,12 +264,13 @@ fn swapped(memory: u64, swap: u64) -> Option<String> {
     })
 }
 
-fn pressure_text(p: Option<f32>) -> String {
-    match p {
-        None => "Live".into(),
-        Some(v) if v < 1.0 => "Live · no memory pressure".into(),
-        Some(v) if v < 10.0 => format!("Live · light memory pressure ({v:.1}%)"),
-        Some(v) => format!("Live · apps wait for memory {v:.0}% of the time"),
+fn pressure_text(v: f32) -> String {
+    if v < 1.0 {
+        "Live · no memory pressure".into()
+    } else if v < 10.0 {
+        format!("Live · light memory pressure ({v:.1}%)")
+    } else {
+        format!("Live · apps wait for memory {v:.0}% of the time")
     }
 }
 
@@ -412,11 +413,14 @@ impl Dashboard {
                         format!("{} in use", kit::share(ram.used as f64, ram.total as f64)),
                     ],
                 ),
-                kit::status(
-                    pressure_text(ram.pressure),
-                    Some(if warn { WARNING } else { SUCCESS }),
-                    time,
-                ),
+                match ram.pressure {
+                    Some(p) => kit::status(
+                        pressure_text(p),
+                        Some(if warn { WARNING } else { SUCCESS }),
+                        time,
+                    ),
+                    None => div(),
+                },
             ))
             .child(div().mt(space::M).child(bar(
                 "ram-bar",
