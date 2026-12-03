@@ -87,10 +87,24 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd dist
+          version=${GITHUB_REF_NAME#v}
+          # A copy of each build without the version (holtty-linux-x86_64.tar.gz), so links to
+          # releases/latest/download/<name> keep working across releases. The app's updater asks for the
+          # versioned name, so it never picks these.
+          for build in holtty-"$version"-*; do cp "$build" "holtty-${build#holtty-"$version"-}"; done
           sha256sum holtty-* > SHA256SUMS
           cat SHA256SUMS
-          version=${GITHUB_REF_NAME#v}
           pre=""
           if [[ $version == *-* ]]; then pre="--prerelease"; fi
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "Holtty $version" \
             --generate-notes --verify-tag $pre holtty-* SHA256SUMS
+
+      # Rebuild the website, which reads the latest release's version and links at build time.
+      # Pre-releases are not "latest", so they leave it as it is.
+      - name: Update the website
+        if: ${{ !contains(github.ref_name, '-') }}
+        env:
+          HOOK: ${{ secrets.VERCEL_DEPLOY_HOOK }}
+        run: |
+          if [ -z "$HOOK" ]; then echo "No VERCEL_DEPLOY_HOOK secret; skipping."; exit 0; fi
+          curl -fsS -X POST "$HOOK" > /dev/null && echo "Asked Vercel to rebuild the website."
