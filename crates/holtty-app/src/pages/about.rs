@@ -1,5 +1,5 @@
 //! The About page, opened from the title bar: which version this is, and its updates: whether a newer one is
-//! out, installing it, restarting into it, and whether updates install themselves.
+//! out, installing it and restarting into it.
 
 use std::sync::{Arc, LazyLock};
 
@@ -60,7 +60,7 @@ impl Dashboard {
         div().child(head).child(self.updates(cx)).child(links)
     }
 
-    /// The Updates card: where things stand, the one thing to do next, and the automatic switch.
+    /// The Updates card: where things stand and the one thing to do next.
     fn updates(&self, cx: &mut Context<Self>) -> Div {
         let u = &self.updater;
         let state = match &u.status {
@@ -126,35 +126,6 @@ impl Dashboard {
             )),
             _ => None,
         };
-        let auto = (u.status != Status::Off).then(|| {
-            let on = u.auto;
-            div()
-                .flex()
-                .flex_col()
-                .gap(space::XS)
-                .pt(space::M)
-                .border_t_1()
-                .border_color(kit::border())
-                .child(
-                    div().flex().child(
-                        kit::tool_button(
-                            "auto-update",
-                            on.then_some("check"),
-                            "Install updates automatically",
-                            on,
-                        )
-                        .on_click(cx.listener(move |d, _: &ClickEvent, _, cx| {
-                            d.updater.set_auto(!on);
-                            cx.notify();
-                        })),
-                    ),
-                )
-                .child(div().text_size(text::META).text_color(muted()).child(if on {
-                    "New versions download in the background and start the next time Holtty opens."
-                } else {
-                    "Holtty says when a new version is out and installs it when you ask."
-                }))
-        });
         card()
             .flex()
             .flex_col()
@@ -171,7 +142,6 @@ impl Dashboard {
                         .children(notes),
                 )
             })
-            .children(auto)
     }
 }
 

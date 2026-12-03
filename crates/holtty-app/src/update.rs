@@ -1,16 +1,14 @@
 //! Updates from the project's GitHub releases.
 //!
 //! A release build (the `self-update` feature) looks for a newer release a little after it starts and every
-//! six hours after. With automatic updates on (the default) it downloads the build for this platform, checks
-//! it against the release's `SHA256SUMS` and puts it in place of the running copy: the new version starts
-//! the next time Holtty opens, or at once from "Restart to update". With them off it says that a new version
-//! is out and installs it when asked. A build from source never looks.
+//! six hours after, and when there is one it offers it; nothing is downloaded until it is asked to. Then it
+//! downloads the build for this platform, checks it against the release's `SHA256SUMS` and puts it in place
+//! of the running copy: the new version starts the next time Holtty opens, or at once from "Restart to
+//! update". A build from source never looks.
 
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
-
-use crate::settings::{self, Settings};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const REPO: &str = "https://github.com/TechOctopus/holtty";
@@ -29,7 +27,7 @@ pub enum Status {
     Checking,
     /// This is the newest release.
     Current,
-    /// A newer release is out and waits to be installed (automatic updates are off).
+    /// A newer release is out, and is offered.
     Available(String),
     /// Downloading a release, with the share downloaded so far.
     Installing(String, f32),
@@ -40,15 +38,14 @@ pub enum Status {
 
 #[cfg_attr(not(feature = "self-update"), allow(dead_code))]
 enum Cmd {
-    /// Look for a newer release, and install it at once when `install`.
-    Check { install: bool },
+    /// Look for a newer release.
+    Check,
     /// Install the release the last check found.
     Install,
 }
 
 pub struct Updater {
     pub status: Status,
-    pub auto: bool,
     /// Where this executable was started from, so a restart starts the new version from the same place.
     pub exe: Option<PathBuf>,
     started: Instant,
@@ -75,7 +72,6 @@ impl Updater {
             } else {
                 Status::Off
             },
-            auto: settings::load().auto_update,
             exe,
             started: Instant::now(),
             asked: None,
@@ -111,27 +107,19 @@ impl Updater {
         )
     }
 
-    /// Look for a newer release now; with automatic updates on, install it when there is one.
+    /// Look for a newer release now.
     pub fn check(&mut self) {
         if !self.idle() {
             return;
         }
         self.asked = Some(Instant::now());
-        self.send(Cmd::Check { install: self.auto });
+        self.send(Cmd::Check);
     }
 
     /// Install the release a check found.
     pub fn install(&mut self) {
         if matches!(self.status, Status::Available(_)) {
             self.send(Cmd::Install);
-        }
-    }
-
-    pub fn set_auto(&mut self, on: bool) {
-        self.auto = on;
-        settings::save(&Settings { auto_update: on });
-        if on {
-            self.install();
         }
     }
 
@@ -194,7 +182,7 @@ mod worker {
                 let mut installed: Option<String> = None;
                 for cmd in inbox {
                     let install = match cmd {
-                        Cmd::Check { install } => {
+                        Cmd::Check => {
                             let _ = out.send(Status::Checking);
                             match latest(&agent, LATEST) {
                                 Err(e) => {
@@ -207,7 +195,7 @@ mod worker {
                                 }
                                 Ok(Some(r)) => found = Some(r),
                             }
-                            install
+                            false
                         }
                         Cmd::Install => true,
                     };

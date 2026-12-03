@@ -3,7 +3,6 @@
 mod dots;
 mod icons;
 mod pages;
-mod settings;
 mod stats;
 mod theme;
 mod titlebar;

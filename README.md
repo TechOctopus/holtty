@@ -81,13 +81,13 @@ Every [release](https://github.com/TechOctopus/holtty/releases) has builds for e
 
 ### Updates
 
-The app from a release keeps itself up to date. A little after it starts and every six hours it looks for a
-newer release; with automatic updates on (the default) it downloads it, checks it against `SHA256SUMS` and
-puts it in place, and the new version starts the next time Holtty opens, or at once with "Restart to
-update" in the title bar. The ⓘ button in the title bar (Holtty › Check for Updates… on macOS) opens the
-About page, where you can look for an update now and turn automatic updates off; then the title bar
-offers each new version and installs it when you click it. Holtty updates itself where it can write to its
-own folder: Applications on macOS, `~/.local/bin` from `install.sh`, any folder you own on Windows.
+The app from a release tells you when there is a newer one. A little after it starts and every six hours it
+looks for a new release, and when there is one the title bar offers "Update to 0.2.0". Nothing is downloaded
+until you click it: then Holtty downloads the new version, checks it against `SHA256SUMS` and puts it in
+place, and it starts the next time Holtty opens, or at once with "Restart to update". The ⓘ button in the
+title bar (Holtty › Check for Updates… on macOS) opens the About page, where you can look for an update
+now. Holtty updates itself where it can write to its own folder: Applications on macOS, `~/.local/bin` from
+`install.sh`, any folder you own on Windows.
 
 A build from source does not look for updates: the updater is the `self-update` feature, which releases
 turn on (`cargo run -p holtty-app --release --features self-update` to try it).
