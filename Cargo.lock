@@ -2448,36 +2448,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "12101ecc8225ea6d675bc70263074eab6169079621c2186fe0c66590b2df9681"
 
 [[package]]
-name = "gtop-app"
-version = "0.1.0"
-dependencies = [
- "env_logger",
- "gpui",
- "gtop-core",
- "serde_json",
-]
-
-[[package]]
-name = "gtop-cli"
-version = "0.1.0"
-dependencies = [
- "gtop-core",
- "serde_json",
-]
-
-[[package]]
-name = "gtop-core"
-version = "0.1.0"
-dependencies = [
- "libc",
- "nvml-wrapper",
- "serde",
- "serde_json",
- "sysinfo 0.40.4",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "h2"
 version = "0.4.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2586,6 +2556,36 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
 dependencies = [
  "digest 0.10.7",
+]
+
+[[package]]
+name = "holtty-app"
+version = "0.1.0"
+dependencies = [
+ "env_logger",
+ "gpui",
+ "holtty-core",
+ "serde_json",
+]
+
+[[package]]
+name = "holtty-cli"
+version = "0.1.0"
+dependencies = [
+ "holtty-core",
+ "serde_json",
+]
+
+[[package]]
+name = "holtty-core"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nvml-wrapper",
+ "serde",
+ "serde_json",
+ "sysinfo 0.40.4",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

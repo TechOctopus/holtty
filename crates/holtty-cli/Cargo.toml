@@ -1,0 +1,16 @@
+[package]
+name = "holtty-cli"
+description = "holtty: print CPU, memory, GPU, temperature, storage and network"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "holtty"
+path = "src/main.rs"
+
+[dependencies]
+holtty-core.workspace = true
+serde_json.workspace = true

@@ -1,10 +1,10 @@
 <img src="assets/icon.svg" width="64" height="64" alt="">
 
-# gtop
+# holtty
 
 A system monitor that draws CPU, memory, GPU, temperature, storage and network as twinkling dot-matrix
-graphs, on macOS, Linux and Windows. It is a desktop app (`gtop-app`, drawn on the GPU with
-[GPUI](https://gpui.rs)) and a small command, `gtop`, that prints every reading once.
+graphs, on macOS, Linux and Windows. It is a desktop app (`holtty-app`, drawn on the GPU with
+[GPUI](https://gpui.rs)) and a small command, `holtty`, that prints every reading once.
 
 ![Desktop app](docs/app-linux.png)
 
@@ -33,13 +33,13 @@ itself costs: frames per second, time per frame, and its own CPU, memory and thr
 ## Run
 
 ```bash
-cargo run -p gtop-app --release        # desktop app
-cargo run -p gtop-cli                  # print every reading once
-cargo run -p gtop-cli -- --json        # the same as JSON
+cargo run -p holtty-app --release        # desktop app
+cargo run -p holtty-cli                  # print every reading once
+cargo run -p holtty-cli -- --json        # the same as JSON
 ```
 
 ```
-$ gtop
+$ holtty
 CPU       21%
 Model     Intel Core i7-7700HQ · 4 cores, 8 threads · 3384 MHz
   Core 0   46%  74°C
@@ -70,14 +70,14 @@ Building the app needs:
 
 ```
 crates/
-  gtop-core/   reads the machine and decides everything shown: numbers, labels, colors, dot positions
-  gtop-cli/    `gtop`: prints every reading once
-  gtop-app/    the desktop app (GPUI)
+  holtty-core/   reads the machine and decides everything shown: numbers, labels, colors, dot positions
+  holtty-cli/    `holtty`: prints every reading once
+  holtty-app/    the desktop app (GPUI)
 third_party/xattr/   a one-line patch for a gpui dependency
 ```
 
-The app and `gtop` only show what `gtop-core` gives them, so they always agree. Most readings come from
-[sysinfo](https://crates.io/crates/sysinfo); `gtop-core/src/platform/` adds what it lacks (Apple SMC
+The app and `holtty` only show what `holtty-core` gives them, so they always agree. Most readings come from
+[sysinfo](https://crates.io/crates/sysinfo); `holtty-core/src/platform/` adds what it lacks (Apple SMC
 temperatures, NVIDIA through NVML, AMD and Raspberry Pi GPUs, fans, the memory split). Anything a platform
 cannot report is shown as "—", never guessed.
 

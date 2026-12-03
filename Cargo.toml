@@ -1,18 +1,18 @@
 [workspace]
 resolver = "2"
-members = ["crates/gtop-core", "crates/gtop-cli", "crates/gtop-app"]
-default-members = ["crates/gtop-core", "crates/gtop-cli"]
+members = ["crates/holtty-core", "crates/holtty-cli", "crates/holtty-app"]
+default-members = ["crates/holtty-core", "crates/holtty-cli"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
-repository = "https://github.com/TechOctopus/gtop"
+repository = "https://github.com/TechOctopus/holtty"
 
 
 [workspace.dependencies]
-gtop-core = { path = "crates/gtop-core" }
+holtty-core = { path = "crates/holtty-core" }
 sysinfo = "0.40.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
