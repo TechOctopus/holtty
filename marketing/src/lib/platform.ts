@@ -3,26 +3,40 @@
 export type OS = "mac" | "win" | "linux";
 export const SYSTEMS: readonly OS[] = ["mac", "win", "linux"];
 
-export const PLATFORMS: Record<OS, { label: string; arch: string; suffix: string; note: string }> = {
+export interface Platform {
+  label: string;
+  arch: string;
+  /** The release file the download button gets: holtty-<version>-<suffix>. */
+  suffix: string;
+  note: string;
+  /** A second file, offered as a link under the button. */
+  alt?: { suffix: string; label: string };
+}
+
+export const PLATFORMS: Record<OS, Platform> = {
   mac: {
     label: "macOS",
     arch: "Apple silicon and Intel",
-    suffix: "macos-universal.zip",
-    note: "Unzip it and move Holtty to Applications. It is not notarized yet, so the first time, right-click it and choose Open.",
+    suffix: "macos-universal.dmg",
+    note: "Open it and drag Holtty to Applications. It is not notarized yet, so macOS stops the first open: then in System Settings › Privacy & Security, click Open Anyway.",
   },
   win: {
     label: "Windows",
     arch: "x86_64",
-    suffix: "windows-x86_64.zip",
-    note: "Unzip it and run holtty-app.exe. If Windows warns about an unknown publisher, choose More info, then Run anyway.",
+    suffix: "windows-x86_64.exe",
+    note: "Portable: nothing to install. Save it anywhere and run it, and it updates itself where it is. If Windows warns about an unknown publisher, choose More info, then Run anyway.",
+    alt: { suffix: "windows-x86_64.zip", label: "Or the .zip, with the holtty command" },
   },
   linux: {
     label: "Linux",
     arch: "x86_64",
     suffix: "linux-x86_64.tar.gz",
-    note: "Unpack it and run ./install.sh, which adds a menu entry and the holtty command to ~/.local/bin.",
+    note: "Paste this in a terminal. It installs Holtty for you in ~/.local, with a menu entry and the holtty command, after checking the download. No sudo.",
   },
 };
+
+/** Installs the latest Linux build; the script is public/install.sh. */
+export const INSTALL_COMMAND = "curl -fsSL https://holtty.davydautech.org/install.sh | sh";
 
 /** The system Layout.astro detected before the first paint, if it is a desktop one. */
 export function detectedOS(): OS | null {

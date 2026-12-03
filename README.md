@@ -74,15 +74,27 @@ Building the app needs:
 
 ## Download
 
-Every [release](https://github.com/TechOctopus/holtty/releases) has builds for each platform:
+Every [release](https://github.com/TechOctopus/holtty/releases) has builds for each platform, and
+[holtty.davydautech.org](https://holtty.davydautech.org) offers yours first:
 
-- **macOS** (Apple silicon and Intel): `holtty-<version>-macos-universal.zip`. Unzip it and move Holtty.app to
-  Applications. It is not notarized yet, so the first time, right-click it and choose Open. The `holtty`
-  command is inside: `ln -s /Applications/Holtty.app/Contents/MacOS/holtty /usr/local/bin/holtty`.
-- **Linux** (x86_64): `holtty-<version>-linux-x86_64.tar.gz`, laid out like `~/.local`, so this installs the
-  app and the `holtty` command in `~/.local/bin`, with a menu entry and icons:
-  `tar -xzf holtty-*-linux-x86_64.tar.gz -C ~/.local --strip-components=1`
-- **Windows** (x86_64): `holtty-<version>-windows-x86_64.zip`, with `holtty-app.exe` and `holtty.exe`.
+- **macOS** (Apple silicon and Intel): `holtty-<version>-macos-universal.dmg`. Open it and drag Holtty to
+  Applications. It is not notarized yet, so macOS stops the first open; then in System Settings › Privacy &
+  Security, click Open Anyway. The `holtty` command is inside:
+  `ln -s /Applications/Holtty.app/Contents/MacOS/holtty /usr/local/bin/holtty`. The same app comes as a
+  `.zip` too, which is what the updater downloads.
+- **Linux** (x86_64): paste this in a terminal. It installs the latest release for you in `~/.local`, with
+  the menu entry, icons and the `holtty` command, after checking it against `SHA256SUMS`; no sudo.
+
+  ```sh
+  curl -fsSL https://holtty.davydautech.org/install.sh | sh
+  ```
+
+  `sh -s -- --uninstall` instead of `sh` removes it. The script is
+  [marketing/public/install.sh](marketing/public/install.sh). By hand: `holtty-<version>-linux-x86_64.tar.gz`
+  is laid out like `~/.local`, so `tar -xzf holtty-*-linux-x86_64.tar.gz -C ~/.local --strip-components=1`
+  does the same.
+- **Windows** (x86_64): `holtty-<version>-windows-x86_64.exe` is the portable app: nothing to install, it runs
+  from wherever you save it. `holtty-<version>-windows-x86_64.zip` has it with `holtty.exe`, the command.
 
 `SHA256SUMS` in each release lists the checksums of its builds.
 

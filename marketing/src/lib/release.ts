@@ -12,6 +12,8 @@ export interface Release {
   /** The release page, for notes and checksums. */
   url: string;
   downloads: Record<OS, string>;
+  /** Each platform's second file, if it has one. */
+  alts: Record<OS, string | null>;
 }
 
 interface GitHubRelease {
@@ -20,12 +22,13 @@ interface GitHubRelease {
   assets: { name: string; browser_download_url: string }[];
 }
 
-/** Links to the copy without a version, which every release from 0.2.0 on carries. */
-const stable = (os: OS) => `${REPO_URL}/releases/latest/download/holtty-${PLATFORMS[os].suffix}`;
+/** Links to the copy without a version, which every release from 0.1.0 on carries. */
+const stable = (suffix: string) => `${REPO_URL}/releases/latest/download/holtty-${suffix}`;
 
-function each(f: (os: OS) => string): Record<OS, string> {
-  return Object.fromEntries(SYSTEMS.map((os) => [os, f(os)])) as Record<OS, string>;
+function each<T>(f: (os: OS) => T): Record<OS, T> {
+  return Object.fromEntries(SYSTEMS.map((os) => [os, f(os)])) as Record<OS, T>;
 }
+const altSuffix = (os: OS) => PLATFORMS[os].alt?.suffix ?? null;
 
 export async function latestRelease(): Promise<Release> {
   const headers: Record<string, string> = { Accept: "application/vnd.github+json", "User-Agent": "holtty-site" };
@@ -36,21 +39,31 @@ export async function latestRelease(): Promise<Release> {
     const res = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, { headers });
     if (res.status === 404) {
       console.warn("[release] No release yet: download buttons open the releases page.");
-      return { version: null, url: `${REPO_URL}/releases`, downloads: each(() => `${REPO_URL}/releases`) };
+      const page = `${REPO_URL}/releases`;
+      return { version: null, url: page, downloads: each(() => page), alts: each((os) => (altSuffix(os) ? page : null)) };
     }
     if (!res.ok) throw new Error(`GitHub answered ${res.status}`);
     const release = (await res.json()) as GitHubRelease;
-    const find = (os: OS) => {
-      const suffix = PLATFORMS[os].suffix;
+    const find = (suffix: string) => {
       // The versioned file, so its name says what you get; the copy without the version is the fallback.
       const asset =
         release.assets.find((a) => a.name !== `holtty-${suffix}` && a.name.endsWith(`-${suffix}`)) ??
         release.assets.find((a) => a.name === `holtty-${suffix}`);
       return asset?.browser_download_url ?? release.html_url;
     };
-    return { version: release.tag_name.replace(/^v/, ""), url: release.html_url, downloads: each(find) };
+    return {
+      version: release.tag_name.replace(/^v/, ""),
+      url: release.html_url,
+      downloads: each((os) => find(PLATFORMS[os].suffix)),
+      alts: each((os) => (altSuffix(os) ? find(altSuffix(os)!) : null)),
+    };
   } catch (error) {
     console.warn(`[release] Could not read the latest release (${error}); linking to the stable file names.`);
-    return { version: null, url: `${REPO_URL}/releases/latest`, downloads: each(stable) };
+    return {
+      version: null,
+      url: `${REPO_URL}/releases/latest`,
+      downloads: each((os) => stable(PLATFORMS[os].suffix)),
+      alts: each((os) => (altSuffix(os) ? stable(altSuffix(os)!) : null)),
+    };
   }
 }

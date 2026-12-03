@@ -71,6 +71,8 @@ jobs:
           path: |
             dist/holtty-*.tar.gz
             dist/holtty-*.zip
+            dist/holtty-*.dmg
+            dist/holtty-*.exe
           if-no-files-found: error
 
   release:

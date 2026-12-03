@@ -134,7 +134,18 @@ tasks:
           target/aarch64-apple-darwin/release/{{.ITEM}} target/x86_64-apple-darwin/release/{{.ITEM}}
       - task: bundle
         vars: { APP_BIN: dist/universal/holtty-app, CLI_BIN: dist/universal/holtty, OUT: dist }
+      # The zip is what the app's updater downloads.
       - ditto -c -k --norsrc --keepParent dist/Holtty.app "dist/{{.NAME}}.zip"
+      # The disk image is what people download: Holtty beside a link to Applications, to drag one onto the
+      # other. dmgbuild lays out the window without Finder, so this works on CI too.
+      - python3 -m venv dist/dmgbuild
+      - dist/dmgbuild/bin/pip install --quiet --disable-pip-version-check dmgbuild==1.6.7
+      - >-
+        tiffutil -cathidpicheck packaging/macos/dmg-background.png packaging/macos/dmg-background@2x.png
+        -out dist/dmg-background.tiff
+      - >-
+        dist/dmgbuild/bin/dmgbuild -s packaging/macos/dmg.py -D app=dist/Holtty.app
+        -D background=dist/dmg-background.tiff Holtty "dist/{{.NAME}}.dmg"
 
   package-windows:
     internal: true
@@ -145,7 +156,11 @@ tasks:
         vars: { UPDATER: "1" }
       - mkdir -p "dist/{{.NAME}}"
       - cp {{.BIN}}/holtty-app.exe {{.BIN}}/holtty.exe README.md LICENSE "dist/{{.NAME}}/"
+      # The zip, with the holtty command too, is what the app's updater downloads.
       - powershell -NoProfile -Command "Compress-Archive -Path 'dist/{{.NAME}}/*' -DestinationPath 'dist/{{.NAME}}.zip'"
+      # The portable app: one file that runs from wherever it is saved, with nothing to install. It updates
+      # itself in place like the one from the zip.
+      - cp {{.BIN}}/holtty-app.exe "dist/{{.NAME}}.exe"
 
   # The app, the command, the menu entry, the icons and the docs under DEST, laid out like a prefix (~/.local).
   lay-out:

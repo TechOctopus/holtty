@@ -1,4 +1,6 @@
 //! Holtty desktop app: the dashboard as a native GPU-drawn window (GPUI), on macOS, Linux and Windows.
+// A window app on Windows: started from Explorer, a release build opens no console beside it.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod dots;
 mod icons;
