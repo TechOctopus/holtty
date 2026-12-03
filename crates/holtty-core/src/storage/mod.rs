@@ -5,7 +5,7 @@
 //! The categories, the folders that count toward each and the labels follow fix-storage
 //! (github.com/govijr/fix-storage, MIT). The sizes come from one
 //! walk of the disk (`du::scan`); whatever the disk reports as used beyond what the walk measured counts as
-//! System data (the system itself, snapshots, and folders holtty may not read).
+//! System data (the system itself, snapshots, and folders Holtty may not read).
 
 use std::collections::HashSet;
 use std::fs;

@@ -280,7 +280,7 @@ impl Dashboard {
         row(main, lines)
     }
 
-    /// Quit (two presses), then Force quit if it does not; a dim icon when holtty will not quit it.
+    /// Quit (two presses), then Force quit if it does not; a dim icon when Holtty will not quit it.
     pub(super) fn quit_buttons(&self, p: &Process, cx: &mut Context<Self>) -> Div {
         let slot = div().flex().items_center().justify_end().gap(space::XXS);
         let key = format!("p:{}:{}", p.pid, p.start);

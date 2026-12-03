@@ -126,7 +126,7 @@ fn protected(layout: &Layout) -> Vec<PathBuf> {
     v
 }
 
-/// Why holtty will not remove `path` (of `category`), or `None` when it may.
+/// Why Holtty will not remove `path` (of `category`), or `None` when it may.
 pub fn cannot_remove(path: &Path, category: usize, layout: &Layout) -> Option<String> {
     if category == SYSTEM {
         return Some(format!(
@@ -182,7 +182,7 @@ pub fn cannot_remove(path: &Path, category: usize, layout: &Layout) -> Option<St
         .iter()
         .any(|r| path.starts_with(&r.path) && path != r.path);
     if !known {
-        return Some("Outside the folders holtty looks at.".into());
+        return Some("Outside the folders Holtty looks at.".into());
     }
     None
 }

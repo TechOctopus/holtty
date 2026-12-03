@@ -8,7 +8,7 @@ macro_rules! platforms {
             #[cfg(any($(target_os = $platform),*))]
             pub use self::$module::*;
 
-            // holtty patch: newer libc dropped ENOATTR on Linux, where it was always an alias of ENODATA.
+            // Holtty patch: newer libc dropped ENOATTR on Linux, where it was always an alias of ENODATA.
             #[cfg(all(any($(target_os = $platform),*), any(target_os = "linux", target_os = "android")))]
             pub const ENOATTR: ::libc::c_int = ::libc::ENODATA;
             #[cfg(all(any($(target_os = $platform),*), not(any(target_os = "linux", target_os = "android"))))]

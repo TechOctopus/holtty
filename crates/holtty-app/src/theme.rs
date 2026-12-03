@@ -99,7 +99,7 @@ const fn g(v: u8) -> f32 {
     v as f32 / 255.0
 }
 
-/// The accent, holtty's own blue (the icon's tile).
+/// The accent blue.
 const ACCENT: Hsla = Hsla {
     h: 200.0 / 360.0,
     s: 0.975,

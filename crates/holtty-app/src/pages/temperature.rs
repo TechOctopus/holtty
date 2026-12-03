@@ -68,7 +68,7 @@ impl Dashboard {
             .child(subhead("Sensors").mx(px(0.)).mb(space::M))
             .when(t.sensors.is_empty(), |el| {
                 el.child(empty(
-                    "This system reports no temperature sensors holtty can read.",
+                    "This system reports no temperature sensors Holtty can read.",
                 ))
             })
             .when(!t.sensors.is_empty(), |el| {

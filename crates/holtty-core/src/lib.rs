@@ -1,4 +1,4 @@
-//! Shared core of holtty: one cross-platform [`Sampler`] that reads CPU, memory, GPU, temperature,
+//! Shared core of Holtty: one cross-platform [`Sampler`] that reads CPU, memory, GPU, temperature,
 //! storage and network, a [`History`] of recent samples, and the dot-matrix layout and color ramps
 //! that the terminal UI and the desktop app both draw.
 

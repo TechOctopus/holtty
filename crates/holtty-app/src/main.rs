@@ -1,4 +1,4 @@
-//! holtty desktop app: the dashboard as a native GPU-drawn window (GPUI), on macOS, Linux and Windows.
+//! Holtty desktop app: the dashboard as a native GPU-drawn window (GPUI), on macOS, Linux and Windows.
 
 mod dots;
 mod icons;
@@ -48,7 +48,7 @@ struct Dashboard {
     pages: Pages,
     focus: FocusHandle,
     cores: f32,
-    /// The overlay with what holtty itself costs.
+    /// The overlay with what Holtty itself costs.
     stats: Stats,
     /// Whether a press on the title bar may still turn into moving the window (Linux).
     press: Rc<Cell<bool>>,
@@ -627,7 +627,7 @@ fn main() {
                     // Our own bar replaces the system's: macOS keeps only its traffic lights, Windows
                     // nothing, and Linux draws the whole frame where the compositor allows it.
                     titlebar: Some(TitlebarOptions {
-                        title: Some("holtty".into()),
+                        title: Some("Holtty".into()),
                         appears_transparent: true,
                         traffic_light_position: Some(point(px(13.), px(12.))),
                     }),

@@ -1,4 +1,4 @@
-//! A small overlay in the corner of the window with what holtty itself costs: frames drawn per second, how
+//! A small overlay in the corner of the window with what Holtty itself costs: frames drawn per second, how
 //! long building a frame takes, and the app's own CPU, memory and threads. F12 shows or hides it.
 
 use std::cell::Cell;

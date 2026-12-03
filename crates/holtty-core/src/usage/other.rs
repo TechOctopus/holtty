@@ -3,11 +3,11 @@
 
 use super::{GpuUse, Moved};
 
-pub const NET_ABOUT: &str = "This system does not tell holtty which process uses the network.";
+pub const NET_ABOUT: &str = "This system does not tell Holtty which process uses the network.";
 pub const GPU_ABOUT: &str = if cfg!(feature = "nvidia") && cfg!(target_os = "windows") {
     "Each process's share of the NVIDIA GPU, from its driver. Other GPUs do not say which process uses them."
 } else {
-    "This system does not tell holtty which process uses the GPU."
+    "This system does not tell Holtty which process uses the GPU."
 };
 
 pub struct NetSource;

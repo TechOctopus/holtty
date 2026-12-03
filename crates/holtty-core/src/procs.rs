@@ -1,7 +1,7 @@
 //! What runs on the machine, for the Processes page (opened from the CPU card) and the Memory page: every
 //! process with its share of the CPU, the memory it keeps for itself and what of it is in swap, grouped the way
 //! the system already groups them (on Linux one group per service, app scope, login session or container;
-//! elsewhere per app). Your own processes can be quit; holtty itself and what
+//! elsewhere per app). Your own processes can be quit; Holtty itself and what
 //! started it are left alone.
 
 use std::collections::{HashMap, HashSet};
@@ -41,7 +41,7 @@ pub struct Process {
     pub user: String,
     /// Run by the same user as holtty.
     pub mine: bool,
-    /// holtty itself or one of the processes that started it.
+    /// Holtty itself or one of the processes that started it.
     pub guarded: bool,
     pub kernel: bool,
     /// Share of the whole machine (all cores), 0–100, like the CPU graph; all processes add up to it.
@@ -65,7 +65,7 @@ pub struct Process {
     pub unit: Option<String>,
     /// Counts under "Your apps" (else "System") on the Memory page.
     pub apps: bool,
-    /// Why holtty will not quit it, if it will not.
+    /// Why Holtty will not quit it, if it will not.
     pub blocked: Option<String>,
 }
 
@@ -90,7 +90,7 @@ pub struct Group {
     pub cpu: f32,
     /// Seconds since its oldest process started.
     pub age: u64,
-    /// Why holtty will not quit it as a whole, if it will not.
+    /// Why Holtty will not quit it as a whole, if it will not.
     pub blocked: Option<String>,
 }
 
@@ -147,7 +147,7 @@ fn group_block(g: &Group) -> Option<String> {
         return Some(if g.kind == GroupKind::Container {
             "A container: stop it with Docker.".into()
         } else {
-            "Runs as root or another user; holtty does not stop it.".into()
+            "Runs as root or another user; Holtty does not stop it.".into()
         });
     }
     let own: Vec<&Process> = g.processes.iter().filter(|p| p.mine).collect();
@@ -195,7 +195,7 @@ pub static RAM_CATEGORIES: [Category; 5] = [
         id: "services",
         name: "System",
         color: Rgb::hex(0xaa7eff),
-        blurb: "Services that run as root or another user, and containers. Shown for reference: holtty does not \
+        blurb: "Services that run as root or another user, and containers. Shown for reference: Holtty does not \
                 stop them.",
     },
     Category {
@@ -435,7 +435,7 @@ impl Processes {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        // holtty and the processes that started it (the terminal, the session…): quitting one closes holtty.
+        // Holtty and the processes that started it (the terminal, the session…): quitting one closes holtty.
         let mut guarded = HashSet::new();
         let mut at = Some(Pid::from_u32(self.own));
         while let Some(pid) = at {
@@ -557,7 +557,7 @@ impl Processes {
             return Err("Only your own processes can be quit here.".into());
         }
         if pid == self.own || pid <= 1 {
-            return Err("holtty does not quit itself.".into());
+            return Err("Holtty does not quit itself.".into());
         }
         let sent = if force {
             p.kill()
@@ -580,7 +580,7 @@ impl Processes {
     }
 }
 
-/// What holtty itself takes from the machine right now, for its stats overlay.
+/// What Holtty itself takes from the machine right now, for its stats overlay.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Own {
     /// Share of one core, 0–100 per core in use (like top): 150 is one and a half cores.
@@ -593,7 +593,7 @@ pub struct Own {
     pub threads: u32,
 }
 
-/// Reads holtty's own process only, which is cheap enough to do every second on any thread.
+/// Reads Holtty's own process only, which is cheap enough to do every second on any thread.
 pub struct OwnUsage {
     sys: System,
     pid: Pid,
@@ -813,7 +813,7 @@ fn desktop(leaf: &str) -> bool {
     .any(|p| leaf.starts_with(p))
 }
 
-/// Why holtty will not quit a process (None: it may).
+/// Why Holtty will not quit a process (None: it may).
 fn block_reason(p: &Process) -> Option<String> {
     if p.kernel {
         return Some("Part of the kernel.".into());

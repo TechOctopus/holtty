@@ -10,10 +10,10 @@ use std::time::Instant;
 use super::{GpuUse, Moved, parse_size};
 
 pub const NET_ABOUT: &str = "Bytes on each process's TCP connections, from the kernel. UDP traffic (QUIC, \
-    video calls, DNS) is not counted per process, and other users' processes show only when holtty runs as root.";
+    video calls, DNS) is not counted per process, and other users' processes show only when Holtty runs as root.";
 pub const GPU_ABOUT: &str = "NVIDIA: each process's share of the GPU, from its driver. Intel, AMD and other \
     GPUs: the share of time each process kept its busiest engine busy, from the kernel. Only your own \
-    processes show unless holtty runs as root.";
+    processes show unless Holtty runs as root.";
 
 /* ---------- Network ---------- */
 
@@ -34,7 +34,7 @@ pub struct NetSource {
     last: HashMap<u32, (u64, u64)>,
     /// Which process holds each socket inode.
     owner: HashMap<u32, u32>,
-    /// Sockets no process holtty may look into holds (other users'): not looked for again.
+    /// Sockets no process Holtty may look into holds (other users'): not looked for again.
     unowned: HashSet<u32>,
     first: bool,
 }
@@ -115,7 +115,7 @@ impl NetSource {
         }
         let mut out = Moved::new();
         for (inode, rx, tx) in deltas {
-            // Sockets of processes holtty cannot look into (other users') stay unmatched.
+            // Sockets of processes Holtty cannot look into (other users') stay unmatched.
             if let Some(&pid) = self.owner.get(&inode) {
                 let e = out.entry(pid).or_default();
                 e.0 += rx;
@@ -223,7 +223,7 @@ fn align(n: usize) -> usize {
     (n + 3) & !3
 }
 
-/// Socket inode → pid, for every process whose open files holtty may look at.
+/// Socket inode → pid, for every process whose open files Holtty may look at.
 fn socket_owners() -> HashMap<u32, u32> {
     let mut out = HashMap::new();
     for pid in pids() {
@@ -288,7 +288,7 @@ impl GpuSource {
         }
     }
 
-    /// GPU clients of every process holtty may look at; `None` when there are no kernel GPU devices. NVIDIA's
+    /// GPU clients of every process Holtty may look at; `None` when there are no kernel GPU devices. NVIDIA's
     /// own driver is left to NVML when `nvidia` read it.
     pub fn read(&mut self, nvidia: bool) -> Option<Vec<GpuUse>> {
         if !std::path::Path::new("/dev/dri").exists() {

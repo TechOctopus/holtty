@@ -221,7 +221,7 @@ impl Dashboard {
                 .when_some(reading, |el, r| {
                     if r.is_none() {
                         el.child(empty(
-                            "This system does not tell holtty which processes use the GPU.",
+                            "This system does not tell Holtty which processes use the GPU.",
                         ))
                     } else if items.is_empty() {
                         el.child(empty("No process is using the GPU right now."))

@@ -1,6 +1,6 @@
 [package]
 name = "holtty-core"
-description = "Cross-platform system sampling, history and dot-matrix layout shared by the holtty CLI and app"
+description = "Cross-platform system sampling, history and dot-matrix layout shared by the Holtty CLI and app"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
