@@ -301,6 +301,9 @@ pub struct Summary {
     pub items: Vec<Vec<Item>>,
     /// Folders that could not be read (they count as System data).
     pub blocked: u64,
+    /// Measured on a Mac without Full Disk Access, so private folders were left out.
+    #[serde(default)]
+    pub limited: bool,
 }
 
 impl Summary {
@@ -427,6 +430,7 @@ pub fn split(
         sizes,
         items,
         blocked,
+        limited: false,
     }
 }
 
@@ -630,7 +634,7 @@ pub fn usage(path: &Path) -> Option<Usage> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::du::{Progress, scan};
+    use crate::du::scan;
 
     fn item(path: &str, dir: bool, used: Option<u64>) -> Item {
         Item {
@@ -685,7 +689,7 @@ mod tests {
         fs::write(home.join(".cache/pip/x"), vec![1u8; 300_000]).unwrap();
         fs::write(home.join(".mozilla/p"), vec![1u8; 100_000]).unwrap();
         fs::write(home.join("code/app/node_modules/m.js"), vec![1u8; 900_000]).unwrap();
-        let tree = scan(&dir, &Progress::default()).unwrap();
+        let tree = scan(&dir, &Default::default()).unwrap();
         let layout = Layout {
             top: dir.clone(),
             home: home.clone(),

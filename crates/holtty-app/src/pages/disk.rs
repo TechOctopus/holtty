@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{ClickEvent, Context, Div, MouseMoveEvent, div, prelude::*, px};
 use holtty_core::Snapshot;
+use holtty_core::access;
 use holtty_core::drives::{self, Drive};
 use holtty_core::du::{self, Entry, Progress, Tree};
 use holtty_core::format::bytes;
@@ -151,10 +152,13 @@ pub struct DiskView {
     action: Option<Action>,
     /// The outcome of the last removal: text, and whether it failed.
     note: Option<(String, bool)>,
+    /// Whether Holtty may read every folder (macOS), and when that was last looked at.
+    access: Option<bool>,
+    access_at: Instant,
 }
 
-/// The folder the scans are saved in.
-fn saved_dir() -> Option<PathBuf> {
+/// The folder the scans and the recent readings are saved in.
+pub(crate) fn saved_dir() -> Option<PathBuf> {
     let home = std::env::home_dir()?;
     let dir = if cfg!(target_os = "macos") {
         home.join("Library/Caches")
@@ -240,7 +244,14 @@ impl DiskView {
             layout: None,
             action: None,
             note: None,
+            access: access::full_disk_access(),
+            access_at: Instant::now(),
         }
+    }
+
+    /// Whether macOS keeps folders from Holtty: Full Disk Access is off.
+    pub fn limited(&self) -> bool {
+        self.access == Some(false)
     }
 
     /// The saved scan of a drive.
@@ -342,7 +353,8 @@ impl DiskView {
             self.ages.clear();
         }
         self.layout = Some(Layout::for_drive(&drive));
-        if self.current().is_none() && self.running_here().is_none() {
+        let partial = self.current().is_some_and(|s| s.limited) && !self.limited();
+        if (self.current().is_none() || partial) && self.running_here().is_none() {
             self.start();
         }
         self.pick_category();
@@ -372,6 +384,7 @@ impl DiskView {
         let progress = Arc::new(Progress::default());
         let (tx, rx) = mpsc::channel();
         let p = progress.clone();
+        let limited = self.limited();
         let (mount, space) = (
             drive.mount.clone(),
             (drive.total, drive.used, drive.available),
@@ -386,6 +399,7 @@ impl DiskView {
                     let mut s =
                         storage::split(t, &layout, &mount, space, p.files.load(Ordering::Relaxed));
                     s.took = started.elapsed().as_secs_f32();
+                    s.limited = limited;
                     s
                 });
                 if let Some(s) = &summary {
@@ -444,6 +458,20 @@ impl DiskView {
                 }
                 Err(TryRecvError::Disconnected) => self.action = None,
                 Err(TryRecvError::Empty) => fresh |= on_page,
+            }
+        }
+        // Full Disk Access turned on: measure again, now with every folder (on the page; elsewhere the
+        // saved scan is redone when the page opens).
+        if self.access_at.elapsed() > Duration::from_secs(2) {
+            self.access_at = Instant::now();
+            let now = access::full_disk_access();
+            if now != self.access {
+                let granted = self.limited();
+                self.access = now;
+                if granted && on_page && self.action.is_none() {
+                    self.start();
+                }
+                fresh = true;
             }
         }
         if !on_page {
@@ -597,7 +625,7 @@ impl DiskView {
                     .roots
                     .iter()
                     .filter(|r| r.category == category)
-                    .filter_map(|r| du::scan(&layout.walked(&r.path), &Progress::default()))
+                    .filter_map(|r| du::scan(&layout.walked(&r.path), &Default::default()))
                     .map(|t| t.nodes[Tree::ROOT].size)
                     .sum();
                 let _ = tx.send(Done::Cleared {
@@ -919,11 +947,17 @@ impl Dashboard {
                     format!("{} {shown}", a.doing.trim_end_matches('…'))
                 }
             }
-            (Some(r), _) => format!(
-                "Measuring · {} so far · {} files",
-                bytes(r.progress.bytes.load(Ordering::Relaxed) as f64),
-                kit::group_digits(r.progress.files.load(Ordering::Relaxed))
-            ),
+            (Some(r), _) => {
+                let waiting = r.progress.waiting.lock().ok().and_then(|w| w.clone());
+                match (waiting, v.layout.as_ref()) {
+                    (Some(w), Some(l)) => format!("Waiting for {}…", l.tilde(&l.shown(&w))),
+                    _ => format!(
+                        "Measuring · {} so far · {} files",
+                        bytes(r.progress.bytes.load(Ordering::Relaxed) as f64),
+                        kit::group_digits(r.progress.files.load(Ordering::Relaxed))
+                    ),
+                }
+            }
             (None, Some(s)) => {
                 format!("Measured {}", kit::ago(storage::now().saturating_sub(s.at)))
             }
@@ -1074,6 +1108,10 @@ impl Dashboard {
                     .as_ref()
                     .and_then(|l| l.look_only.clone())
                     .map(|why| kit::aside("lock", &format!("{why}.")).mt(space::XS)),
+            )
+            .when(
+                v.limited() && v.mount() == v.main.as_deref().unwrap_or_default(),
+                |el| el.child(super::access_notice("disk-access", false, cx).mt(space::S)),
             );
 
         // Categories beside the folders, or above them when the window is too narrow for both.

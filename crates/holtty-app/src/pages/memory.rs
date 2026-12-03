@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{ClickEvent, Context, Div, MouseMoveEvent, div, prelude::*, px};
 use holtty_core::Snapshot;
-use holtty_core::du::{self, Entry, Progress, Tree};
+use holtty_core::du::{self, Entry, Tree};
 use holtty_core::format::bytes;
 use holtty_core::procs::{
     Group, Process, RAM_APPS, RAM_CATEGORIES, RAM_FILES, RAM_KERNEL, RAM_SYSTEM, Ram,
@@ -99,7 +99,7 @@ impl MemView {
             .spawn(move || {
                 let trees = ram_disks()
                     .into_iter()
-                    .filter_map(|root| du::scan(&root, &Progress::default()).map(|t| (root, t)))
+                    .filter_map(|root| du::scan(&root, &Default::default()).map(|t| (root, t)))
                     .collect();
                 let _ = tx.send(trees);
             })

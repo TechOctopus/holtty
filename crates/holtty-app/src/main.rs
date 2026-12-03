@@ -42,6 +42,8 @@ actions!(holtty, [Quit, About, CheckForUpdates]);
 /// Frames per second for the twinkle; the readings themselves come once a second.
 const FRAME: Duration = Duration::from_millis(83);
 const SAMPLE: Duration = Duration::from_secs(1);
+/// How often the recent readings are saved, besides when the window closes and when Holtty quits.
+const SAVE_EVERY: Duration = Duration::from_secs(30);
 
 struct Dashboard {
     history: History,
@@ -63,6 +65,13 @@ struct Dashboard {
     scroll: ScrollHandle,
     fit: Rc<Cell<Fit>>,
     pub updater: Updater,
+    /// The first-start welcome is still to be shown (on a Mac without Full Disk Access).
+    welcome: bool,
+    /// Whether a window shows the dashboard. On a Mac, closing the window keeps Holtty recording in the
+    /// Dock; clicking the icon opens the window again on the same history.
+    shown: bool,
+    /// When the history was last saved.
+    saved: Instant,
 }
 
 /// Whether the cards show their detail rows. With the window too short for every card in full, the cards
@@ -119,8 +128,9 @@ impl Dashboard {
             .expect("sampler thread");
 
         cx.spawn(async move |this, cx| {
+            let mut wait = FRAME;
             loop {
-                Timer::after(FRAME).await;
+                Timer::after(wait).await;
                 let alive = this.update(cx, |d, cx| {
                     let mut fresh = d.poll_pages() | d.stats.poll() | d.updater.poll();
                     while let Ok(snap) = d.readings.try_recv() {
@@ -129,19 +139,33 @@ impl Dashboard {
                         d.last = Some(snap);
                         fresh = true;
                     }
-                    if fresh || d.active {
+                    if d.saved.elapsed() >= SAVE_EVERY {
+                        d.save_history();
+                    }
+                    if d.shown && (fresh || d.active) {
                         cx.notify();
                     }
+                    // With the window closed only the readings go on: one look a second is enough.
+                    if d.shown { FRAME } else { SAMPLE }
                 });
-                if alive.is_err() {
-                    break;
+                match alive {
+                    Ok(next) => wait = next,
+                    Err(_) => break,
                 }
             }
         })
         .detach();
 
+        let mut history = History::default();
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        history.restore(load_history(), now_ms);
+
         Dashboard {
-            history: History::default(),
+            history,
+            shown: true,
+            saved: Instant::now(),
             last: None,
             readings: rx,
             started: Instant::now(),
@@ -154,8 +178,64 @@ impl Dashboard {
             scroll: ScrollHandle::new(),
             fit: Rc::default(),
             updater: Updater::new(),
+            welcome: welcome_file().is_some_and(|f| !f.exists()),
         }
     }
+
+    /// Save the recent readings, so a Holtty quit and started again goes on from them.
+    fn save_history(&mut self) {
+        self.saved = Instant::now();
+        let Some(path) = history_file() else { return };
+        let points: Vec<Point> = self.history.points().copied().collect();
+        // Ten minutes of readings are about 100 KB: written here, it is done before a quit goes on.
+        let Ok(json) = serde_json::to_vec(&points) else {
+            return;
+        };
+        let _ = path.parent().map(std::fs::create_dir_all);
+        let tmp = path.with_extension("tmp");
+        if std::fs::write(&tmp, json).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    }
+
+    /// The window closed: stop drawing and the pages' own work; the readings go on.
+    fn hidden(&mut self) {
+        self.shown = false;
+        self.active = false;
+        if self.pages.page.is_some() {
+            self.close();
+        }
+        self.save_history();
+    }
+
+    /// "Not now" on the welcome: it does not come back.
+    pub fn dismiss_welcome(&mut self) {
+        self.welcome = false;
+        if let Some(f) = welcome_file() {
+            let _ = f.parent().map(std::fs::create_dir_all);
+            let _ = std::fs::write(f, b"");
+        }
+    }
+}
+
+/// Where the recent readings are saved.
+fn history_file() -> Option<std::path::PathBuf> {
+    Some(pages::saved_dir()?.join("history.json"))
+}
+
+fn load_history() -> Vec<Point> {
+    history_file()
+        .and_then(|f| std::fs::read(f).ok())
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+/// Marks that the welcome was dismissed. Only a Mac has something to ask on the first start.
+fn welcome_file() -> Option<std::path::PathBuf> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    Some(std::env::home_dir()?.join("Library/Application Support/Holtty/welcomed"))
 }
 
 impl Render for Dashboard {
@@ -173,8 +253,10 @@ impl Render for Dashboard {
             }
             .element(window)
         });
+        // Focus is kept under the title bar: a press where focus is taken counts as handled, and on Windows
+        // a handled press on the bar never reaches the system, which moves the window and runs its buttons.
+        let body = body.track_focus(&self.focus);
         let shell = theme::tabular(div())
-            .track_focus(&self.focus)
             .on_action(cx.listener(|d, _: &About, _, cx| {
                 d.open(Page::About);
                 cx.notify();
@@ -388,6 +470,12 @@ impl Dashboard {
             gpu.into_any_element(),
             temp.into_any_element(),
         ];
+        // The welcome: before anything else, what a Mac needs Holtty to be given.
+        let root = if self.welcome && self.pages.disk.limited() {
+            root.child(pages::access_notice("welcome", true, cx).flex_shrink_0())
+        } else {
+            root
+        };
         let root = grid(root, wide, top, storage, network);
         frame.child(scroll(root)).child(check).children(overlay)
     }
@@ -695,55 +783,92 @@ fn network_card(cards: &Cards, full: bool, graph: Graph) -> gpui::Div {
     )
 }
 
+/// The dashboard, kept while its window is closed (macOS), so it goes on recording.
+struct Kept(gpui::Entity<Dashboard>);
+impl gpui::Global for Kept {}
+
+/// Open the dashboard's window: the one kept from a closed window, or a new one.
+fn open_main(cx: &mut App) {
+    let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
+    let kept = cx.try_global::<Kept>().map(|k| k.0.clone());
+    let opened = cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            // Our own bar replaces the system's: macOS keeps only its traffic lights, Windows
+            // nothing, and Linux draws the whole frame where the compositor allows it.
+            titlebar: Some(TitlebarOptions {
+                title: Some("Holtty".into()),
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(13.), px(12.))),
+            }),
+            window_decorations: Some(WindowDecorations::Client),
+            window_min_size: Some(size(px(760.), px(640.))),
+            app_id: Some("holtty".into()),
+            ..Default::default()
+        },
+        |window, cx| {
+            let d = kept.unwrap_or_else(|| cx.new(Dashboard::new));
+            d.update(cx, |d, _| {
+                d.shown = true;
+                d.active = true;
+                window.focus(&d.focus);
+            });
+            d
+        },
+    );
+    if let Ok(handle) = opened
+        && let Ok(d) = handle.entity(cx)
+    {
+        cx.set_global(Kept(d));
+    }
+    cx.activate(true);
+}
+
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
-    Application::new()
-        .with_assets(icons::Assets)
-        .run(|cx: &mut App| {
-            cx.on_action(|_: &Quit, cx| cx.quit());
-            if cfg!(target_os = "macos") {
-                cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
-                cx.set_menus(vec![Menu {
-                    name: "Holtty".into(),
-                    items: vec![
-                        MenuItem::action("About Holtty", About),
-                        MenuItem::action("Check for Updates…", CheckForUpdates),
-                        MenuItem::separator(),
-                        MenuItem::action("Quit Holtty", Quit),
-                    ],
-                }]);
+    let app = Application::new().with_assets(icons::Assets);
+    // The Dock icon clicked with no window open: show the dashboard again.
+    app.on_reopen(|cx| {
+        if cx.windows().is_empty() {
+            open_main(cx);
+        }
+    });
+    app.run(|cx: &mut App| {
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        if cfg!(target_os = "macos") {
+            cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+            cx.set_menus(vec![Menu {
+                name: "Holtty".into(),
+                items: vec![
+                    MenuItem::action("About Holtty", About),
+                    MenuItem::action("Check for Updates…", CheckForUpdates),
+                    MenuItem::separator(),
+                    MenuItem::action("Quit Holtty", Quit),
+                ],
+            }]);
+        }
+        open_main(cx);
+        cx.on_window_closed(|cx| {
+            if !cx.windows().is_empty() {
+                return;
             }
-            let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
-            cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    // Our own bar replaces the system's: macOS keeps only its traffic lights, Windows
-                    // nothing, and Linux draws the whole frame where the compositor allows it.
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("Holtty".into()),
-                        appears_transparent: true,
-                        traffic_light_position: Some(point(px(13.), px(12.))),
-                    }),
-                    window_decorations: Some(WindowDecorations::Client),
-                    window_min_size: Some(size(px(760.), px(640.))),
-                    app_id: Some("holtty".into()),
-                    ..Default::default()
-                },
-                |window, cx| {
-                    cx.new(|cx| {
-                        let d = Dashboard::new(cx);
-                        window.focus(&d.focus);
-                        d
-                    })
-                },
-            )
-            .expect("open window");
-            cx.on_window_closed(|cx| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
-            cx.activate(true);
-        });
+            // A Mac app stays in the Dock with its window closed, and Holtty keeps recording there.
+            // Elsewhere closing the window quits.
+            if cfg!(target_os = "macos")
+                && let Some(d) = cx.try_global::<Kept>().map(|k| k.0.clone())
+            {
+                d.update(cx, |d, _| d.hidden());
+            } else {
+                cx.quit();
+            }
+        })
+        .detach();
+        cx.on_app_quit(|cx| {
+            if let Some(d) = cx.try_global::<Kept>().map(|k| k.0.clone()) {
+                d.update(cx, |d, _| d.save_history());
+            }
+            async {}
+        })
+        .detach();
+    });
 }

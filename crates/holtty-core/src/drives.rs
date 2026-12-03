@@ -368,6 +368,16 @@ fn others(home: &Path) -> Vec<Drive> {
         } else {
             format!("{} {volume}", mount.trim_end_matches('\\'))
         };
+        // A Mac starts from a sealed, read-only system volume; your files are on the Data volume beside
+        // it, which / shows through firmlinks. Whether they can be changed is up to that one.
+        let read_only = if cfg!(target_os = "macos") && point == Path::new("/") {
+            disks
+                .iter()
+                .find(|v| v.mount_point() == Path::new("/System/Volumes/Data"))
+                .is_some_and(|v| v.is_read_only())
+        } else {
+            d.is_read_only()
+        };
         let total = d.total_space();
         let available = d.available_space().min(total);
         drives.push(Drive {
@@ -376,7 +386,9 @@ fn others(home: &Path) -> Vec<Drive> {
             mount,
             top: point,
             fstype: d.file_system().to_string_lossy().into_owned(),
-            read_only: d.is_read_only(),
+            // A Mac starts from a sealed, read-only system volume; your files are on the Data volume
+            // beside it, which / shows through firmlinks. Whether they can be changed is up to that one.
+            read_only,
             kind,
             total,
             used: total - available,

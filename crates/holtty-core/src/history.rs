@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::Snapshot;
 
@@ -12,7 +12,7 @@ pub const GAP_MS: u64 = 10_000;
 pub const WINDOW_MS: u64 = 10 * 60 * 1000;
 
 /// What the graphs need from one sample.
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Point {
     pub at_ms: u64,
     pub cpu: f32,
@@ -66,6 +66,17 @@ impl History {
                 break;
             }
             self.points.pop_front();
+        }
+    }
+
+    /// Put back samples saved earlier (by an app that was quit), keeping those still in the window that ends
+    /// at `now_ms`, oldest first. The time between them and the next sample shows as a gap.
+    pub fn restore(&mut self, mut saved: Vec<Point>, now_ms: u64) {
+        saved.retain(|p| p.at_ms <= now_ms && now_ms - p.at_ms <= self.keep_ms);
+        saved.sort_by_key(|p| p.at_ms);
+        let first_new = self.points.front().map_or(u64::MAX, |p| p.at_ms);
+        for p in saved.into_iter().rev().filter(|p| p.at_ms < first_new) {
+            self.points.push_front(p);
         }
     }
 
@@ -198,5 +209,21 @@ mod tests {
         h.push(point(500, 2.0));
         h.push(point(1_600, 3.0));
         assert_eq!(h.points().count(), 1);
+    }
+
+    #[test]
+    fn restores_saved_samples_still_in_the_window() {
+        let now = 10 * WINDOW_MS;
+        let mut h = History::default();
+        h.push(point(now - 1000, 9.0));
+        let saved = vec![
+            point(now - WINDOW_MS - 1, 1.0),
+            point(now - 5000, 3.0),
+            point(now - 6000, 2.0),
+            point(now + 60_000, 4.0),
+        ];
+        h.restore(saved, now);
+        let cpu: Vec<f32> = h.points().map(|p| p.cpu).collect();
+        assert_eq!(cpu, [2.0, 3.0, 9.0]);
     }
 }

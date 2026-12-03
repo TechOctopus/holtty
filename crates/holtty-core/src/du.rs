@@ -1,17 +1,26 @@
 //! What fills the drive: the folders on one disk with their sizes, for the Disk page (opened from the
 //! Storage card). The walk stays on the disk it starts on, counts the space files take on disk (not their
 //! length), counts hard-linked files once, and skips folders it may not read.
+//!
+//! No folder can hold the walk up: one that keeps it waiting (a privacy question nobody answers, a cloud
+//! folder fetching its list, a hung mount) is given up as unreadable after `STUCK`, and the walk goes on.
 
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 
 /// Files kept by name in each folder, if they are at least `BIG`; the rest are summed. Keeping every
 /// small file's name would cost hundreds of MiB on a disk with millions of files.
 const FILES: usize = 8;
 const BIG: u64 = 512 * 1024;
+/// With folders open and nothing new read for this long, the walk is waiting on them, not reading.
+const STUCK: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 15 });
+/// After this long without anything new, the progress names the folder being waited on.
+const SLOW: Duration = Duration::from_secs(2);
 
 /// How far a scan is, read while it runs.
 #[derive(Default)]
@@ -19,6 +28,8 @@ pub struct Progress {
     pub files: AtomicU64,
     pub bytes: AtomicU64,
     pub cancel: AtomicBool,
+    /// A folder the walk has been waiting on for a while.
+    pub waiting: Mutex<Option<PathBuf>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -116,47 +127,63 @@ impl Tree {
 
 struct Queue {
     jobs: Vec<(usize, PathBuf)>,
-    busy: usize,
+    /// The folders being read, by node.
+    open: HashMap<usize, PathBuf>,
+    /// Threads reading; one given up on no longer counts.
+    workers: usize,
+    done: bool,
 }
 
-struct Walk<'a> {
+struct Walk {
     nodes: Mutex<Vec<Node>>,
     queue: Mutex<Queue>,
     ready: Condvar,
-    progress: &'a Progress,
+    progress: Arc<Progress>,
     unreadable: AtomicU64,
     disk: Disk,
-    seen: Mutex<std::collections::HashSet<(u64, u64)>>,
+    seen: Mutex<HashSet<(u64, u64)>>,
+    /// Folders not to open (`access::guarded`); they show as unreadable.
+    guarded: HashSet<PathBuf>,
+    /// Every entry read: while it moves, the walk is not stuck.
+    beat: AtomicU64,
 }
 
 /// Walk `root` with a few threads. `None` when cancelled.
-pub fn scan(root: &Path, progress: &Progress) -> Option<Tree> {
+pub fn scan(root: &Path, progress: &Arc<Progress>) -> Option<Tree> {
     let started = Instant::now();
-    let walk = Walk {
+    let home = std::env::home_dir().unwrap_or_default();
+    let guarded: HashSet<PathBuf> = crate::access::guarded(&home).into_iter().collect();
+    let closed = guarded.contains(root);
+    let walk = Arc::new(Walk {
         nodes: Mutex::new(vec![Node {
             name: root.display().to_string(),
+            unreadable: closed,
             ..Node::default()
         }]),
         queue: Mutex::new(Queue {
-            jobs: vec![(Tree::ROOT, root.to_path_buf())],
-            busy: 0,
+            jobs: if closed {
+                Vec::new()
+            } else {
+                vec![(Tree::ROOT, root.to_path_buf())]
+            },
+            open: HashMap::new(),
+            workers: 0,
+            done: closed,
         }),
         ready: Condvar::new(),
-        progress,
-        unreadable: AtomicU64::new(0),
+        progress: progress.clone(),
+        unreadable: AtomicU64::new(closed as u64),
         disk: Disk::of(root),
         seen: Mutex::default(),
-    };
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 8));
-    std::thread::scope(|s| {
-        for _ in 0..threads {
-            s.spawn(|| walk.work());
-        }
+        guarded,
+        beat: AtomicU64::new(0),
     });
-    if progress.cancel.load(Ordering::Relaxed) {
+    let threads = thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 8));
+    if !walk.watch(threads) {
         return None;
     }
-    let mut nodes = walk.nodes.into_inner().ok()?;
+    // Threads given up on may still be waiting; they leave without touching the nodes.
+    let mut nodes = std::mem::take(&mut *walk.nodes.lock().ok()?);
     // A child always comes after its parent, so one backward pass adds every folder into its parent.
     for i in (1..nodes.len()).rev() {
         let (size, parent) = (nodes[i].size, nodes[i].parent);
@@ -174,20 +201,86 @@ pub fn scan(root: &Path, progress: &Progress) -> Option<Tree> {
     })
 }
 
-impl Walk<'_> {
+impl Walk {
+    /// Keep `threads` reading until every folder is read or given up on. False when cancelled.
+    fn watch(self: &Arc<Self>, threads: usize) -> bool {
+        let Ok(mut q) = self.queue.lock() else {
+            return false;
+        };
+        let (mut beat, mut moved) = (u64::MAX, Instant::now());
+        let finished = loop {
+            if q.done {
+                break true;
+            }
+            if self.progress.cancel.load(Ordering::Relaxed) {
+                q.done = true;
+                q.jobs.clear();
+                self.ready.notify_all();
+                break false;
+            }
+            while q.workers < threads && self.spawn() {
+                q.workers += 1;
+            }
+            q = match self.ready.wait_timeout(q, Duration::from_millis(250)) {
+                Ok((q, _)) => q,
+                Err(_) => return false,
+            };
+            let now = self.beat.load(Ordering::Relaxed);
+            if now != beat {
+                (beat, moved) = (now, Instant::now());
+            }
+            let quiet = moved.elapsed();
+            if let Ok(mut w) = self.progress.waiting.lock() {
+                *w = (quiet >= SLOW && !q.done)
+                    .then(|| q.open.values().min().cloned())
+                    .flatten();
+            }
+            if quiet >= STUCK && !q.open.is_empty() && !q.done {
+                // Every thread is waiting on a folder: give those up and start fresh threads for the rest.
+                let gone: Vec<usize> = q.open.drain().map(|(i, _)| i).collect();
+                q.workers -= gone.len();
+                if let Ok(mut nodes) = self.nodes.lock() {
+                    for &i in &gone {
+                        nodes[i].unreadable = true;
+                    }
+                }
+                self.unreadable
+                    .fetch_add(gone.len() as u64, Ordering::Relaxed);
+                moved = Instant::now();
+                if q.jobs.is_empty() {
+                    q.done = true;
+                    self.ready.notify_all();
+                }
+            }
+        };
+        if let Ok(mut w) = self.progress.waiting.lock() {
+            *w = None;
+        }
+        finished
+    }
+
+    fn spawn(self: &Arc<Self>) -> bool {
+        let walk = self.clone();
+        thread::Builder::new()
+            .name("holtty-du".into())
+            .spawn(move || walk.work())
+            .is_ok()
+    }
+
     fn work(&self) {
         loop {
-            let job = {
+            let (index, path) = {
                 let Ok(mut q) = self.queue.lock() else { return };
                 loop {
-                    if self.progress.cancel.load(Ordering::Relaxed) {
-                        q.jobs.clear();
+                    if q.done {
+                        return;
                     }
                     if let Some(job) = q.jobs.pop() {
-                        q.busy += 1;
+                        q.open.insert(job.0, job.1.clone());
                         break job;
                     }
-                    if q.busy == 0 {
+                    if q.open.is_empty() {
+                        q.done = true;
                         self.ready.notify_all();
                         return;
                     }
@@ -195,48 +288,60 @@ impl Walk<'_> {
                     q = next;
                 }
             };
-            let (index, path) = job;
             let listed = self.list(&path);
-            let mut jobs = Vec::new();
-            if let Ok(mut nodes) = self.nodes.lock() {
-                match listed {
-                    Some(l) => {
-                        let first = nodes.len();
-                        for (k, name) in l.dirs.iter().enumerate() {
-                            jobs.push((first + k, path.join(name)));
-                        }
-                        nodes.extend(l.dirs.into_iter().map(|name| Node {
-                            name,
-                            parent: Some(index),
-                            ..Node::default()
-                        }));
-                        let n = &mut nodes[index];
-                        n.dirs = (first..first + jobs.len()).collect();
-                        n.size += l.size;
-                        n.files = l.files;
-                        n.rest = l.rest;
+            let Ok(mut q) = self.queue.lock() else { return };
+            // Given up on while it waited: the walk went on without this thread.
+            if q.done || q.open.remove(&index).is_none() {
+                return;
+            }
+            let Ok(mut nodes) = self.nodes.lock() else {
+                return;
+            };
+            match listed {
+                Some(l) => {
+                    let first = nodes.len();
+                    for (k, name) in l.dirs.iter().enumerate() {
+                        q.jobs.push((first + k, path.join(name)));
                     }
-                    None => {
-                        nodes[index].unreadable = true;
-                        self.unreadable.fetch_add(1, Ordering::Relaxed);
-                    }
+                    let count = l.dirs.len();
+                    nodes.extend(l.dirs.into_iter().map(|name| Node {
+                        name,
+                        parent: Some(index),
+                        ..Node::default()
+                    }));
+                    let closed = l.closed.len();
+                    nodes.extend(l.closed.into_iter().map(|name| Node {
+                        name,
+                        parent: Some(index),
+                        unreadable: true,
+                        ..Node::default()
+                    }));
+                    self.unreadable.fetch_add(closed as u64, Ordering::Relaxed);
+                    let n = &mut nodes[index];
+                    n.dirs = (first..first + count + closed).collect();
+                    n.size += l.size;
+                    n.files = l.files;
+                    n.rest = l.rest;
+                }
+                None => {
+                    nodes[index].unreadable = true;
+                    self.unreadable.fetch_add(1, Ordering::Relaxed);
                 }
             }
-            if let Ok(mut q) = self.queue.lock() {
-                q.busy -= 1;
-                let more = !jobs.is_empty();
-                q.jobs.extend(jobs);
-                if more || q.busy == 0 {
-                    self.ready.notify_all();
-                }
-            }
+            drop(nodes);
+            self.ready.notify_all();
         }
     }
 
     /// One folder: its subfolders by name, and its files. `None` when it may not be read.
     fn list(&self, path: &Path) -> Option<Listing> {
+        #[cfg(test)]
+        if path.ends_with("hangs") {
+            thread::sleep(Duration::from_secs(30));
+        }
         let mut l = Listing::default();
         for entry in fs::read_dir(path).ok()?.flatten() {
+            self.beat.fetch_add(1, Ordering::Relaxed);
             let Ok(meta) = entry.metadata() else { continue };
             let name = entry.file_name().to_string_lossy().into_owned();
             let kind = meta.file_type();
@@ -246,7 +351,11 @@ impl Walk<'_> {
             if kind.is_dir() {
                 if self.disk.holds(&meta) {
                     l.size += on_disk(&meta);
-                    l.dirs.push(name);
+                    if !self.guarded.is_empty() && self.guarded.contains(&path.join(&name)) {
+                        l.closed.push(name);
+                    } else if !dataless(&meta) {
+                        l.dirs.push(name);
+                    }
                 }
                 continue;
             }
@@ -278,9 +387,24 @@ impl Walk<'_> {
     }
 }
 
+/// A folder whose list is still in the cloud (iCloud Drive, Dropbox, OneDrive on a Mac): reading it would
+/// download the list, and nothing in it is on this disk yet.
+#[cfg(target_os = "macos")]
+fn dataless(meta: &fs::Metadata) -> bool {
+    use std::os::macos::fs::MetadataExt;
+    const SF_DATALESS: u32 = 0x4000_0000;
+    meta.st_flags() & SF_DATALESS != 0
+}
+#[cfg(not(target_os = "macos"))]
+fn dataless(_: &fs::Metadata) -> bool {
+    false
+}
+
 #[derive(Default)]
 struct Listing {
     dirs: Vec<String>,
+    /// Subfolders not to open.
+    closed: Vec<String>,
     files: Vec<(String, u64)>,
     rest: (u64, u64),
     size: u64,
@@ -436,7 +560,7 @@ mod tests {
             fs::write(dir.join(format!("f{i}")), vec![1u8; 600_000]).unwrap();
         }
         fs::write(dir.join("tiny"), vec![1u8; 5_000]).unwrap();
-        let tree = scan(&dir, &Progress::default()).unwrap();
+        let tree = scan(&dir, &Default::default()).unwrap();
         fs::remove_dir_all(&dir).unwrap();
 
         let root = &tree.nodes[Tree::ROOT];
@@ -455,5 +579,37 @@ mod tests {
         assert_eq!(entries.len(), FILES + 2);
         assert!(entries.iter().any(|e| e.0 == Entry::Dir(a)));
         assert!(entries.windows(2).all(|w| w[0].1 >= w[1].1));
+    }
+
+    #[test]
+    fn a_folder_that_never_answers_does_not_hold_the_walk_up() {
+        let dir = std::env::temp_dir().join(format!("holtty-du-hang-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("hangs/inside")).unwrap();
+        fs::create_dir_all(dir.join("fine")).unwrap();
+        fs::write(dir.join("fine/file"), vec![1u8; 100_000]).unwrap();
+        let started = Instant::now();
+        let progress = Arc::new(Progress::default());
+        let tree = scan(&dir, &progress).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
+        let hangs = tree.find(&dir.join("hangs")).unwrap();
+        assert!(tree.nodes[hangs].unreadable);
+        assert_eq!(tree.unreadable, 1);
+        let fine = tree.find(&dir.join("fine")).unwrap();
+        assert!(tree.nodes[fine].size >= 100_000);
+        assert!(progress.waiting.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn cancelling_stops_at_once() {
+        let progress = Arc::new(Progress::default());
+        progress.cancel.store(true, Ordering::Relaxed);
+        assert!(scan(&std::env::temp_dir(), &progress).is_none());
     }
 }

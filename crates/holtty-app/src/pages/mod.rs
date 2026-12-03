@@ -31,6 +31,7 @@ use crate::Dashboard;
 use crate::theme::{self, p, space, text};
 
 pub use disk::DiskView;
+pub(crate) use disk::saved_dir;
 use gpu::GpuView;
 use kit::{border, icon_button};
 use memory::MemView;
@@ -654,4 +655,64 @@ fn more(
             }),
         ),
     )
+}
+
+/// Asks for Full Disk Access on a Mac that has not given it: what it is for, how to turn it on, and a button
+/// to the list in System Settings. With `dismiss`, a "Not now" that hides it for good (the welcome).
+pub fn access_notice(
+    id: &'static str,
+    dismiss: bool,
+    cx: &mut gpui::Context<Dashboard>,
+) -> gpui::Div {
+    use gpui::{ClickEvent, ParentElement, Styled};
+    let t = p();
+    let open = kit::accent(kit::tool_button(
+        (id, 0usize),
+        Some("lock"),
+        "Open Full Disk Access",
+        false,
+    ))
+    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+        cx.open_url(holtty_core::access::SETTINGS_URL);
+    }));
+    let later = dismiss.then(|| {
+        kit::tool_button((id, 1usize), None, "Not now", false).on_click(cx.listener(
+            |d, _: &ClickEvent, _, cx| {
+                d.dismiss_welcome();
+                cx.notify();
+            },
+        ))
+    });
+    gpui::div()
+        .flex()
+        .flex_col()
+        .gap(space::S)
+        .p(space::M)
+        .rounded(theme::RADIUS)
+        .border_1()
+        .border_color(t.accent.opacity(0.35))
+        .bg(t.accent.opacity(0.06))
+        .child(
+            gpui::div()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(t.fg)
+                .child("Let Holtty see your whole disk"),
+        )
+        .child(gpui::div().text_size(text::META).text_color(t.muted).child(
+            "macOS keeps Desktop, Documents, Downloads, iCloud Drive and other apps' data from Holtty until \
+             you give it Full Disk Access, so the Disk page leaves them out. Holtty only adds up sizes; \
+             nothing leaves your Mac.",
+        ))
+        .child(gpui::div().text_size(text::META).text_color(t.muted).child(
+            "In the list, turn Holtty on, then choose Quit & Reopen. If it is on already, an update changed \
+             Holtty since: select it, remove it with \u{2212}, and add it again with +.",
+        ))
+        .child(
+            gpui::div()
+                .flex()
+                .gap(space::S)
+                .mt(space::XS)
+                .child(open)
+                .children(later),
+        )
 }
