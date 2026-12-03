@@ -66,22 +66,51 @@ Building the app needs:
   add `--features gpui/runtime_shaders`.
 - **Windows:** the MSVC toolchain.
 
-## Install the app
+## Download
 
-- **macOS:** `cargo install cargo-bundle`, then `cargo bundle --release` in `crates/holtty-app` makes
-  `target/release/bundle/osx/Holtty.app`, with its icon.
-- **Linux:** after `cargo build -p holtty-app --release`, put the app, its menu entry and its icon in place:
+Every [release](https://github.com/TechOctopus/holtty/releases) has builds for each platform:
 
-  ```bash
-  install -Dm755 target/release/holtty-app ~/.local/bin/holtty-app
-  install -Dm644 assets/linux/holtty.desktop ~/.local/share/applications/holtty.desktop
-  install -Dm644 assets/icon.svg ~/.local/share/icons/hicolor/scalable/apps/holtty.svg
-  for s in 16 24 32 48 64 128 256 512; do
-    install -Dm644 assets/icon/png/$s.png ~/.local/share/icons/hicolor/${s}x$s/apps/holtty.png
-  done
-  ```
+- **macOS** (Apple silicon and Intel): `holtty-<version>-macos-universal.zip`. Unzip it and move Holtty.app to
+  Applications. It is not notarized yet, so the first time, right-click it and choose Open. The `holtty`
+  command is inside: `ln -s /Applications/Holtty.app/Contents/MacOS/holtty /usr/local/bin/holtty`.
+- **Linux** (x86_64): `holtty-<version>-linux-x86_64.tar.gz`. Unpack it and run `./install.sh`, which puts
+  the app and the `holtty` command in `~/.local/bin`, with a menu entry and icons.
+- **Windows** (x86_64): `holtty-<version>-windows-x86_64.zip`, with `holtty-app.exe` and `holtty.exe`.
 
+`SHA256SUMS` in each release lists the checksums of its builds.
+
+### Updates
+
+The app from a release keeps itself up to date. A little after it starts and every six hours it looks for a
+newer release; with automatic updates on (the default) it downloads it, checks it against `SHA256SUMS` and
+puts it in place, and the new version starts the next time Holtty opens, or at once with "Restart to
+update" in the title bar. The ⓘ button in the title bar (Holtty › Check for Updates… on macOS) opens the
+About page, where you can look for an update now and turn automatic updates off; then the title bar
+offers each new version and installs it when you click it. Holtty updates itself where it can write to its
+own folder: Applications on macOS, `~/.local/bin` from `install.sh`, any folder you own on Windows.
+
+A build from source does not look for updates: the updater is the `self-update` feature, which releases
+turn on (`cargo run -p holtty-app --release --features self-update` to try it).
+
+### Install a build from source
+
+- **macOS:** `packaging/macos/bundle.sh target/release/holtty-app target/release/holtty 0.1.0 target/release`
+  makes `target/release/Holtty.app` after `cargo build --release -p holtty-app -p holtty-cli`.
+- **Linux:** `packaging/linux/install.sh` after the same build.
 - **Windows:** the icon is built into `holtty-app.exe`.
+
+## Releasing
+
+Push a version tag and the [Release workflow](.github/workflows/release.yml) builds every platform and
+publishes them with their checksums and generated notes:
+
+```bash
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+The tag sets the version the builds report. A tag with a suffix (`v0.2.0-beta.1`) makes a pre-release, which
+the apps do not update to.
 
 ## How it is built
 
@@ -93,7 +122,9 @@ crates/
 assets/
   icon.svg       the icon; icon/generate.py draws it and renders every size from it
   icon/          PNGs for Linux, macos/ for the macOS app, holtty.ico for Windows
-  linux/         the menu entry
+packaging/
+  linux/         install.sh and the menu entry
+  macos/         bundle.sh and Info.plist, which make Holtty.app
 third_party/xattr/   a one-line patch for a gpui dependency
 ```
 

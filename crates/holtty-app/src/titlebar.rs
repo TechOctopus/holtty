@@ -37,6 +37,8 @@ pub fn shown(window: &Window) -> bool {
 pub struct Bar {
     /// Set while the left button is down on the bar, until the pointer moves and the drag begins.
     pub press: Rc<Cell<bool>>,
+    /// Buttons at the right end, before the window's controls.
+    pub tools: Vec<AnyElement>,
 }
 
 impl Bar {
@@ -45,7 +47,7 @@ impl Bar {
         let mac = cfg!(target_os = "macos");
         let windows = cfg!(target_os = "windows");
         let t = p();
-        // Nothing but the window's controls: the bar is only where the window is held.
+        // The window's controls and a few tools: the rest of the bar is where the window is held.
         // On macOS it leaves room for the traffic lights.
         let lead = if mac && !window.is_fullscreen() {
             px(78.)
@@ -67,7 +69,14 @@ impl Bar {
             .border_color(t.border)
             .text_size(text::UI)
             .window_control_area(WindowControlArea::Drag)
-            .child(div().flex_1());
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::XS)
+                    .children(self.tools),
+            );
 
         if mac {
             return bar.pr(space::S).on_click(|ev, window, _| {

@@ -1,7 +1,9 @@
 //! The pages a card opens in a dialog over the dashboard: Processes (the CPU card), Memory (what holds the RAM
 //! and swap), GPU and Network (which processes use them), Temperature (every sensor and fan) and Disk (what fills the drive, by category). Your own processes and apps can be quit with two
-//! clicks, and force quit if they do not quit within 5 seconds.
+//! clicks, and force quit if they do not quit within 5 seconds. The About page, from the title bar, holds the
+//! version and its updates.
 
+mod about;
 mod disk;
 mod gpu;
 pub mod kit;
@@ -51,6 +53,7 @@ pub enum Page {
     Temperature,
     Disk,
     Network,
+    About,
 }
 
 impl Page {
@@ -62,13 +65,14 @@ impl Page {
             Page::Temperature => "Temperature",
             Page::Disk => "Disk",
             Page::Network => "Network",
+            Page::About => "About Holtty",
         }
     }
 
     /// What the page reads along with the process list; `None` for the pages that read no processes.
     fn wants(self) -> Option<Want> {
         match self {
-            Page::Disk | Page::Temperature => None,
+            Page::Disk | Page::Temperature | Page::About => None,
             Page::Network => Some(Want {
                 net: true,
                 gpu: false,
@@ -489,6 +493,7 @@ impl Dashboard {
             Page::Temperature => self.temperature_page(snap),
             Page::Disk => self.disk_page(snap, time, width, cx),
             Page::Network => self.network_page(snap, time, cx),
+            Page::About => self.about_page(cx),
         };
         let t = p();
         // The title lines up with the cards' left edge and the close button's glyph with their right edge.

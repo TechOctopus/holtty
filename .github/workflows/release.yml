@@ -1,0 +1,119 @@
+# Pushing a tag like v0.2.0 builds Holtty for every platform and publishes a GitHub release with the builds
+# and their SHA256SUMS. The tag sets the version: Cargo.toml's is only what builds from source report.
+# A tag with a suffix (v0.2.0-beta.1) makes a pre-release, which the apps' updater skips.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          # Ubuntu 22.04's older glibc lets the Linux build run on older distributions too.
+          - os: ubuntu-22.04
+            platform: linux-x86_64
+          - os: macos-latest
+            platform: macos-universal
+          - os: windows-latest
+            platform: windows-x86_64
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version from the tag
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::$GITHUB_REF_NAME is not a version tag like v1.2.3"
+            exit 1
+          fi
+          sed -i.bak "s/^version = \".*\"/version = \"$version\"/" Cargo.toml && rm Cargo.toml.bak
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "NAME=holtty-$version-${{ matrix.platform }}" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform == 'macos-universal' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev libssl-dev libzstd-dev
+
+      - name: Build (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --release -p holtty-cli -p holtty-app --features holtty-app/self-update
+          dir=dist/$NAME
+          mkdir -p "$dir/icons"
+          cp target/release/holtty-app target/release/holtty "$dir/"
+          cp packaging/linux/install.sh packaging/linux/holtty.desktop README.md LICENSE "$dir/"
+          cp assets/icon/png/*.png "$dir/icons/"
+          cp assets/icon.svg "$dir/icons/holtty.svg"
+          tar -C dist -czf "dist/$NAME.tar.gz" "$NAME"
+
+      - name: Build (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --target $target -p holtty-cli -p holtty-app --features holtty-app/self-update
+          done
+          mkdir -p dist/universal
+          for bin in holtty-app holtty; do
+            lipo -create -output dist/universal/$bin \
+              target/aarch64-apple-darwin/release/$bin target/x86_64-apple-darwin/release/$bin
+          done
+          packaging/macos/bundle.sh dist/universal/holtty-app dist/universal/holtty "$VERSION" dist
+          ditto -c -k --norsrc --keepParent dist/Holtty.app "dist/$NAME.zip"
+
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          cargo build --release -p holtty-cli -p holtty-app --features holtty-app/self-update
+          dir=dist/$NAME
+          mkdir -p "$dir"
+          cp target/release/holtty-app.exe target/release/holtty.exe README.md LICENSE "$dir/"
+          (cd "$dir" && 7z a -tzip "../$NAME.zip" .)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.NAME }}
+          path: dist/${{ env.NAME }}.*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum holtty-* > SHA256SUMS
+          cat SHA256SUMS
+          version=${GITHUB_REF_NAME#v}
+          pre=""
+          if [[ $version == *-* ]]; then pre="--prerelease"; fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "Holtty $version" \
+            --generate-notes --verify-tag $pre holtty-* SHA256SUMS

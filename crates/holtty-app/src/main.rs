@@ -3,9 +3,11 @@
 mod dots;
 mod icons;
 mod pages;
+mod settings;
 mod stats;
 mod theme;
 mod titlebar;
+mod update;
 mod widgets;
 
 use std::cell::Cell;
@@ -15,9 +17,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Application, Bounds, ClickEvent, Context, FocusHandle, IntoElement, KeyDownEvent, Render,
-    ScrollHandle, Stateful, Timer, TitlebarOptions, Window, WindowBounds, WindowDecorations,
-    WindowOptions, canvas, div, point, prelude::*, px, size,
+    AnyElement, App, Application, Bounds, ClickEvent, Context, FocusHandle, IntoElement,
+    KeyBinding, KeyDownEvent, Menu, MenuItem, MouseButton, Render, ScrollHandle, Stateful, Timer,
+    TitlebarOptions, Window, WindowBounds, WindowDecorations, WindowOptions, actions, canvas, div,
+    point, prelude::*, px, size,
 };
 use holtty_core::matrix::Paint;
 use holtty_core::ramp;
@@ -25,12 +28,15 @@ use holtty_core::view::{self, Cards};
 use holtty_core::{History, Point, Sampler, Snapshot};
 
 use crate::dots::{Fill, Graph, Series};
-use crate::pages::{Page, Pages};
+use crate::pages::{Page, Pages, kit};
 use crate::stats::Stats;
 use crate::theme::{p, space, text};
+use crate::update::{Status, Updater};
 use crate::widgets::{
     CARD, caption, caption_hint, card, chips, kv, mark, meter_row, reading, value,
 };
+
+actions!(holtty, [Quit, About, CheckForUpdates]);
 
 /// Frames per second for the twinkle; the readings themselves come once a second.
 const FRAME: Duration = Duration::from_millis(83);
@@ -55,6 +61,7 @@ struct Dashboard {
     /// The cards' scroll area, read after each layout to see whether the cards fit the window.
     scroll: ScrollHandle,
     fit: Rc<Cell<Fit>>,
+    pub updater: Updater,
 }
 
 /// Whether the cards show their detail rows. With the window too short for every card in full, the cards
@@ -114,7 +121,7 @@ impl Dashboard {
             loop {
                 Timer::after(FRAME).await;
                 let alive = this.update(cx, |d, cx| {
-                    let mut fresh = d.poll_pages() | d.stats.poll();
+                    let mut fresh = d.poll_pages() | d.stats.poll() | d.updater.poll();
                     while let Ok(snap) = d.readings.try_recv() {
                         d.history.push(Point::from(&snap));
                         d.pages.temps.record(&snap.temperature);
@@ -145,6 +152,7 @@ impl Dashboard {
             press: Rc::default(),
             scroll: ScrollHandle::new(),
             fit: Rc::default(),
+            updater: Updater::new(),
         }
     }
 }
@@ -160,11 +168,21 @@ impl Render for Dashboard {
         let bar = titlebar::shown(window).then(|| {
             titlebar::Bar {
                 press: self.press.clone(),
+                tools: self.bar_tools(cx),
             }
             .element(window)
         });
         let shell = theme::tabular(div())
             .track_focus(&self.focus)
+            .on_action(cx.listener(|d, _: &About, _, cx| {
+                d.open(Page::About);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|d, _: &CheckForUpdates, _, cx| {
+                d.updater.check();
+                d.open(Page::About);
+                cx.notify();
+            }))
             .on_key_down(cx.listener(|d, ev: &KeyDownEvent, _, cx| {
                 let k = &ev.keystroke;
                 // F12 is for developers: the overlay is hidden until it is pressed.
@@ -192,6 +210,67 @@ impl Render for Dashboard {
 }
 
 impl Dashboard {
+    /// What the title bar holds besides the window's controls: the update, once there is one to act on,
+    /// and the button to the About page, where updates are looked for and turned on or off.
+    fn bar_tools(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut tools = Vec::new();
+        if let Some(pill) = self.update_pill(cx) {
+            tools.push(pill.into_any_element());
+        }
+        tools.push(
+            kit::icon_button("about", "info", true)
+                .tooltip(kit::tip("About Holtty and updates"))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|d, _: &ClickEvent, _, cx| {
+                    d.open(Page::About);
+                    cx.notify();
+                }))
+                .into_any_element(),
+        );
+        tools
+    }
+
+    /// "Update to 0.2.0", "Updating… 40%" or "Restart to update", in the title bar.
+    fn update_pill(&self, cx: &mut Context<Self>) -> Option<Stateful<gpui::Div>> {
+        let pill = match &self.updater.status {
+            Status::Available(v) => kit::accent(kit::tool_button(
+                "update",
+                Some("download"),
+                format!("Update to {v}"),
+                false,
+            ))
+            .tooltip(kit::tip(format!("Download and install Holtty {v}")))
+            .on_click(cx.listener(|d, _: &ClickEvent, _, cx| {
+                d.updater.install();
+                cx.notify();
+            })),
+            Status::Installing(_, k) => {
+                kit::tool_button("update", None, format!("Updating… {:.0}%", k * 100.), false)
+                    .cursor_default()
+            }
+            Status::Ready(v) => kit::accent(kit::tool_button(
+                "update",
+                Some("refresh"),
+                "Restart to update",
+                false,
+            ))
+            .tooltip(kit::tip(format!(
+                "Holtty {v} is installed: restart to use it"
+            )))
+            .on_click(cx.listener(|d, _: &ClickEvent, _, cx| d.restart(cx))),
+            _ => return None,
+        };
+        Some(pill.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
+    }
+
+    /// Start again as the version that was just installed.
+    pub fn restart(&self, cx: &mut Context<Self>) {
+        if let Some(exe) = &self.updater.exe {
+            cx.set_restart_path(exe.clone());
+        }
+        cx.restart();
+    }
+
     /// Everything under the title bar: the cards, and over them an open page.
     fn body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         // The frame holds what floats (an open page, the stats overlay); the cards scroll inside it when the
@@ -620,6 +699,19 @@ fn main() {
     Application::new()
         .with_assets(icons::Assets)
         .run(|cx: &mut App| {
+            cx.on_action(|_: &Quit, cx| cx.quit());
+            if cfg!(target_os = "macos") {
+                cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+                cx.set_menus(vec![Menu {
+                    name: "Holtty".into(),
+                    items: vec![
+                        MenuItem::action("About Holtty", About),
+                        MenuItem::action("Check for Updates…", CheckForUpdates),
+                        MenuItem::separator(),
+                        MenuItem::action("Quit Holtty", Quit),
+                    ],
+                }]);
+            }
             let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
             cx.open_window(
                 WindowOptions {

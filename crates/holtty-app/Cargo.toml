@@ -12,20 +12,23 @@ repository.workspace = true
 name = "holtty-app"
 path = "src/main.rs"
 
-# `cargo bundle --release` (cargo install cargo-bundle), run in this folder, makes Holtty.app on macOS.
-[package.metadata.bundle]
-name = "Holtty"
-identifier = "io.github.techoctopus.holtty"
-icon = ["../../assets/icon/macos/*.png"]
-category = "public.app-category.utilities"
-short_description = "CPU, memory, GPU, temperature, storage and network as dot-matrix graphs"
-copyright = "MIT License"
-
 [dependencies]
 holtty-core.workspace = true
 gpui = "0.2.2"
 env_logger = "0.11"
 serde_json.workspace = true
+# Updating from GitHub releases (the `self-update` feature).
+ureq = { version = "3", optional = true }
+flate2 = { version = "1", optional = true }
+tar = { version = "0.4", default-features = false, optional = true }
+zip = { version = "2", default-features = false, features = ["deflate-flate2", "flate2"], optional = true }
+sha2 = { version = "0.10", optional = true }
+semver = { version = "1", optional = true }
 
 [build-dependencies]
 embed-resource = "3"
+
+[features]
+# Look for new releases and install them. Release builds turn it on; a build from source leaves it off and
+# never touches the network.
+self-update = ["dep:ureq", "dep:flate2", "dep:tar", "dep:zip", "dep:sha2", "dep:semver"]

@@ -186,6 +186,16 @@ pub fn armed(b: Stateful<Div>) -> Stateful<Div> {
         .active(|s| s.bg(alpha(ERROR, 0.3)))
 }
 
+/// A button for the one thing to do next (install the update, restart into it): in the accent color.
+pub fn accent(b: Stateful<Div>) -> Stateful<Div> {
+    let tone = p().accent;
+    b.border_color(tone.opacity(0.5))
+        .bg(tone.opacity(0.14))
+        .text_color(tone)
+        .hover(move |s| s.bg(tone.opacity(0.22)).text_color(tone))
+        .active(move |s| s.bg(tone.opacity(0.3)))
+}
+
 /// A borderless square button with an icon.
 pub fn icon_button(id: impl Into<ElementId>, glyph: &'static str, enabled: bool) -> Stateful<Div> {
     let t = p();
@@ -471,7 +481,7 @@ fn line(mark: gpui::Svg, text: &str, tint: Hsla) -> Div {
         .text_size(text::META)
         .text_color(tint)
         .child(div().pt(px(1.)).child(mark.size(theme::ICON_SMALL)))
-        .child(div().min_w(px(0.)).child(text.to_string()))
+        .child(div().flex_1().min_w(px(0.)).child(text.to_string()))
 }
 
 /// A small dark label shown while the pointer rests on a button: why it is disabled, what it does.
