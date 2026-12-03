@@ -1,0 +1,2 @@
+// Resource 1 is the icon GPUI loads for every window. The path is relative to the crate.
+1 ICON "../../assets/icon/holtty.ico"

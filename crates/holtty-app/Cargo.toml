@@ -1,6 +1,6 @@
 [package]
 name = "holtty-app"
-description = "holtty desktop app (GPUI)"
+description = "Holtty desktop app (GPUI)"
 publish = false
 version.workspace = true
 edition.workspace = true
@@ -12,8 +12,20 @@ repository.workspace = true
 name = "holtty-app"
 path = "src/main.rs"
 
+# `cargo bundle --release` (cargo install cargo-bundle), run in this folder, makes Holtty.app on macOS.
+[package.metadata.bundle]
+name = "Holtty"
+identifier = "io.github.techoctopus.holtty"
+icon = ["../../assets/icon/macos/*.png"]
+category = "public.app-category.utilities"
+short_description = "CPU, memory, GPU, temperature, storage and network as dot-matrix graphs"
+copyright = "MIT License"
+
 [dependencies]
 holtty-core.workspace = true
 gpui = "0.2.2"
 env_logger = "0.11"
 serde_json.workspace = true
+
+[build-dependencies]
+embed-resource = "3"

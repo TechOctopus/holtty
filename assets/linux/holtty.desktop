@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Holtty
+GenericName=System Monitor
+Comment=CPU, memory, GPU, temperature, storage and network as dot-matrix graphs
+Exec=holtty-app
+Icon=holtty
+Terminal=false
+Categories=System;Monitor;
+Keywords=system;monitor;cpu;memory;gpu;temperature;disk;network;processes;
+StartupWMClass=holtty

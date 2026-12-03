@@ -1,6 +1,6 @@
 <img src="assets/icon.svg" width="64" height="64" alt="">
 
-# holtty
+# Holtty
 
 A system monitor that draws CPU, memory, GPU, temperature, storage and network as twinkling dot-matrix
 graphs, on macOS, Linux and Windows. It is a desktop app (`holtty-app`, drawn on the GPU with
@@ -66,6 +66,23 @@ Building the app needs:
   add `--features gpui/runtime_shaders`.
 - **Windows:** the MSVC toolchain.
 
+## Install the app
+
+- **macOS:** `cargo install cargo-bundle`, then `cargo bundle --release` in `crates/holtty-app` makes
+  `target/release/bundle/osx/Holtty.app`, with its icon.
+- **Linux:** after `cargo build -p holtty-app --release`, put the app, its menu entry and its icon in place:
+
+  ```bash
+  install -Dm755 target/release/holtty-app ~/.local/bin/holtty-app
+  install -Dm644 assets/linux/holtty.desktop ~/.local/share/applications/holtty.desktop
+  install -Dm644 assets/icon.svg ~/.local/share/icons/hicolor/scalable/apps/holtty.svg
+  for s in 16 24 32 48 64 128 256 512; do
+    install -Dm644 assets/icon/png/$s.png ~/.local/share/icons/hicolor/${s}x$s/apps/holtty.png
+  done
+  ```
+
+- **Windows:** the icon is built into `holtty-app.exe`.
+
 ## How it is built
 
 ```
@@ -73,8 +90,16 @@ crates/
   holtty-core/   reads the machine and decides everything shown: numbers, labels, colors, dot positions
   holtty-cli/    `holtty`: prints every reading once
   holtty-app/    the desktop app (GPUI)
+assets/
+  icon.svg       the icon; icon/generate.py draws it and renders every size from it
+  icon/          PNGs for Linux, macos/ for the macOS app, holtty.ico for Windows
+  linux/         the menu entry
 third_party/xattr/   a one-line patch for a gpui dependency
 ```
+
+The icon is a dot-matrix graph like the app's. To change it, edit `assets/icon/generate.py` and run
+`python3 assets/icon/generate.py`; with `rsvg-convert` (librsvg) and ImageMagick installed it also redraws
+the PNGs and the `.ico`.
 
 The app and `holtty` only show what `holtty-core` gives them, so they always agree. Most readings come from
 [sysinfo](https://crates.io/crates/sysinfo); `holtty-core/src/platform/` adds what it lacks (Apple SMC
