@@ -51,9 +51,18 @@ impl Bar {
         // On macOS it leaves room for the traffic lights.
         let lead = if mac && !window.is_fullscreen() {
             px(78.)
+        } else if windows {
+            // The held part starts at the window's edge.
+            px(0.)
         } else {
             space::L
         };
+        // Windows asks which part of the bar the pointer is on, and gpui answers with the first area drawn
+        // there: a bar marked as the place to hold would answer that over its own buttons too. There only the
+        // empty stretch is held, and the buttons answer for themselves.
+        let held = div().flex_1().when(windows, |d| {
+            d.h_full().window_control_area(WindowControlArea::Drag)
+        });
 
         let bar = div()
             .id("titlebar")
@@ -68,8 +77,8 @@ impl Bar {
             .border_b_1()
             .border_color(t.border)
             .text_size(text::UI)
-            .window_control_area(WindowControlArea::Drag)
-            .child(div().flex_1())
+            .when(!windows, |b| b.window_control_area(WindowControlArea::Drag))
+            .child(held)
             .child(
                 div()
                     .flex()
