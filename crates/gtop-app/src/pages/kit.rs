@@ -297,7 +297,7 @@ pub fn row(main: Div, lines: Vec<Div>) -> Div {
         .border_b_1()
         .border_color(border())
         .hover(move |s| s.bg(hover))
-        .child(main.min_h(px(40.)).py(space::XS).pl(px(6.)))
+        .child(main.min_h(px(40.)).py(space::XS).px(px(6.)))
         .when(!lines.is_empty(), |el| {
             el.child(
                 div()

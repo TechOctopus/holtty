@@ -19,8 +19,7 @@ storage and network. In the app, clicking a card opens a page:
   Apps are grouped by the service or app that started them; open one to see its processes.
 - **GPU**: which processes use the GPU, with each one's share of it and the video memory it holds (NVIDIA
   through its driver; Intel, AMD and other GPUs on Linux from the kernel; Apple GPUs from the IORegistry).
-- **Temperature**: every sensor with its range over the last 10 minutes, the fans, and the processes using the
-  most CPU, which is what heats the machine.
+- **Temperature**: every sensor with its range over the last 10 minutes, and the fans.
 - **Network**: which processes use the network, download and upload now and since the page opened (macOS
   through `nettop`; Linux from the kernel's TCP statistics, so UDP traffic such as QUIC is not split by
   process). Windows does not say which process uses the network.

@@ -3,6 +3,8 @@
 //! you type into. Your own processes can be quit with two clicks and, if they do not quit within 5 seconds,
 //! force quit.
 
+use std::rc::Rc;
+
 use gpui::{ClickEvent, Context, Div, IntoElement, div, prelude::*, px};
 use gtop_core::format::bytes;
 use gtop_core::procs::Process;
@@ -88,7 +90,8 @@ impl Dashboard {
             Sort::Cpu => p.cpu as f64,
             Sort::Memory => p.memory as f64,
         };
-        let top_value = items.first().map_or(0.0, |p| metric(p));
+        self.pages.pick.arrange(&mut items, |p| p.pid);
+        let top_value = items.iter().map(|p| metric(p)).fold(0.0, f64::max);
 
         let summary = card()
             .child(kit::headed(
@@ -118,6 +121,7 @@ impl Dashboard {
                     move |d, _: &ClickEvent, _, cx| {
                         d.pages.procs.sort = to;
                         d.pages.procs.shown = SHOWN;
+                        d.pages.pick = super::Pick::default();
                         d.pages.arm = None;
                         cx.notify();
                     },
@@ -149,7 +153,8 @@ impl Dashboard {
             );
 
         let shown = items.len().min(view.shown);
-        let rows: Vec<Div> = items
+        let order: Rc<[u32]> = items.iter().take(shown).map(|p| p.pid).collect();
+        let rows: Vec<_> = items
             .iter()
             .take(shown)
             .map(|p| {
@@ -157,7 +162,8 @@ impl Dashboard {
                     Sort::Memory => VIOLET,
                     Sort::Cpu => ramp::at(ramp::CPU, (p.cpu * cores).min(100.0)),
                 };
-                self.process_row(p, dots(metric(p), top_value, tone, 6.), cx)
+                let row = self.process_row(p, dots(metric(p), top_value, tone, 6.), cx);
+                self.pickable(row, p.pid, &order, cx)
             })
             .collect();
         let mut list_card = card().child(tools);
@@ -293,6 +299,8 @@ impl Dashboard {
         let is_armed = self.armed(&press);
         let (pid, start, name) = (p.pid, p.start, p.name.clone());
         let on_click = cx.listener(move |d, _: &ClickEvent, _, cx| {
+            // The button acts on its own: it does not pick the row it sits in.
+            cx.stop_propagation();
             if d.press(&press) {
                 let target = d.pages.feed.as_ref().and_then(|f| {
                     f.list

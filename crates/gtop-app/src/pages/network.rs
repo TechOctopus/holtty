@@ -3,6 +3,7 @@
 //! stay on the list once they moved anything, so bursty traffic does not flicker in and out.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use gpui::{ClickEvent, Context, Div, div, prelude::*, px};
 use gtop_core::Snapshot;
@@ -70,7 +71,8 @@ impl Dashboard {
             Sort::Now => now(u),
             Sort::Total => total(u),
         };
-        let top = items.first().map_or(0.0, |(u, _)| metric(u));
+        self.pages.pick.arrange(&mut items, |(u, _)| u.pid);
+        let top = items.iter().map(|(u, _)| metric(u)).fold(0.0, f64::max);
 
         let n = &snap.network;
         let summary = card()
@@ -102,6 +104,7 @@ impl Dashboard {
                     move |d, _: &ClickEvent, _, cx| {
                         d.pages.net.sort = to;
                         d.pages.net.shown = SHOWN;
+                        d.pages.pick = super::Pick::default();
                         d.pages.arm = None;
                         cx.notify();
                     },
@@ -121,7 +124,8 @@ impl Dashboard {
             ));
 
         let shown = items.len().min(view.shown);
-        let rows: Vec<Div> = items
+        let order: Rc<[u32]> = items.iter().take(shown).map(|(u, _)| u.pid).collect();
+        let rows: Vec<_> = items
             .iter()
             .take(shown)
             .map(|(u, p)| {
@@ -130,7 +134,8 @@ impl Dashboard {
                 } else {
                     ramp::theme::DOWN
                 };
-                self.traffic_row(u, p, dots(metric(u), top, tone, 6.), cx)
+                let row = self.traffic_row(u, p, dots(metric(u), top, tone, 6.), cx);
+                self.pickable(row, p.pid, &order, cx)
             })
             .collect();
         let mut list = card().child(tools);
@@ -204,17 +209,11 @@ impl Dashboard {
                     .child(bytes((u.rx_total + u.tx_total) as f64)),
             )
             .child(cell(COLS[4]).child(self.quit_buttons(p, cx)));
+        // What it moved is in the columns; the line under the name says what the process is.
         let mut lines = vec![about(Some(p.pid), &p.cmd)];
-        lines.push(div().child(format!(
-            "{} down · {} up since opened{}",
-            bytes(u.rx_total as f64),
-            bytes(u.tx_total as f64),
-            if p.mine {
-                String::new()
-            } else {
-                format!(" · as {}", p.user)
-            }
-        )));
+        if !p.mine {
+            lines.push(div().child(format!("as {}", p.user)));
+        }
         row(main, lines)
     }
 }

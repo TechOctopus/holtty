@@ -1,28 +1,23 @@
 //! The Temperature page, opened from the Temperature card: every sensor with its reading and its range over
-//! the last 10 minutes, the fans, and the processes using the most CPU, which is what heats the machine.
+//! the last 10 minutes, and the fans.
 
 use std::collections::{HashMap, VecDeque};
 
-use gpui::{Context, Div, div, prelude::*, px};
+use gpui::{Div, div, prelude::*, px};
 use gtop_core::Snapshot;
-use gtop_core::procs::Process;
 use gtop_core::ramp;
 use gtop_core::sampler::Temperature;
 use gtop_core::view::sensor_label;
 
 use super::kit::{
-    self, card, cell, columns, dots, empty, fg, head, headline, muted, name_cell, row, small,
-    subhead,
+    self, card, cell, columns, dots, empty, fg, head, headline, name_cell, row, small, subhead,
 };
-use super::processes::{self, percent};
 use crate::Dashboard;
-use crate::theme::{space, text};
+use crate::theme::space;
 use crate::widgets::color;
 
 /// Readings kept per sensor: 10 minutes at one a second.
 const KEPT: usize = 600;
-/// Busiest processes listed.
-const BUSIEST: usize = 6;
 /// Column widths after the name: dots, reading, 10-minute range.
 const COLS: [f32; 3] = [84., 64., 96.];
 
@@ -53,12 +48,7 @@ impl TempLog {
 }
 
 impl Dashboard {
-    pub(super) fn temperature_page(
-        &self,
-        snap: &Snapshot,
-        time: f32,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    pub(super) fn temperature_page(&self, snap: &Snapshot) -> Div {
         let t = &snap.temperature;
         let log = &self.pages.temps;
         let mut rest = vec![t.headline_label().map(sensor_label).unwrap_or_default()];
@@ -169,63 +159,10 @@ impl Dashboard {
             )
         });
 
-        // What heats it: the processes using the most CPU now.
-        let feed = self.pages.feed.as_ref();
-        let loaded = feed.is_some_and(|f| f.loaded);
-        let mut busiest: Vec<&Process> = feed.map(|f| f.list.iter().collect()).unwrap_or_default();
-        busiest.sort_by(|a, b| b.cpu.total_cmp(&a.cpu));
-        busiest.retain(|p| p.cpu >= 0.1);
-        busiest.truncate(BUSIEST);
-        let cores = self.cores;
-        let top = busiest.first().map_or(0.0, |p| p.cpu as f64);
-        let heat = card()
-            .child(kit::headed(
-                subhead("What heats it").mx(px(0.)).mb(px(0.)),
-                if loaded { div() } else { kit::status("Loading", None, time) },
-            ))
-            .child(
-                div()
-                    .mt(space::XS)
-                    .mb(space::M)
-                    .text_size(text::META)
-                    .text_color(muted())
-                    .child(
-                        "The CPU heats up with load: these processes use the most of it now. Open the GPU card for \
-                         what keeps the GPU busy.",
-                    ),
-            )
-            .when(!busiest.is_empty(), |el| {
-                let c = processes::COLS;
-                el.child(head(&[
-                    ("Process", 0.),
-                    ("CPU", c[0]),
-                    ("", c[1]),
-                    ("Memory", c[2]),
-                    ("Up", c[3]),
-                    ("", c[4]),
-                ]))
-            })
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .border_t_1()
-                    .border_color(kit::border())
-                    .children(busiest.iter().map(|p| {
-                        let tone = ramp::at(ramp::CPU, (p.cpu * cores).min(100.0));
-                        self.process_row(p, dots(p.cpu as f64, top, tone, 6.), cx)
-                    }))
-                    .when(!loaded, |el| el.child(kit::placeholder_rows(BUSIEST)))
-                    .when(loaded && busiest.is_empty(), |el| {
-                        el.child(empty(format!("Nothing is using more than {} of the CPU.", percent(0.1))))
-                    }),
-            );
-
         div()
             .child(summary)
             .children(self.note_line())
             .child(sensors)
             .children(fans)
-            .child(heat)
     }
 }

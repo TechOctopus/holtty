@@ -1,6 +1,5 @@
 //! The pages a card opens in a dialog over the dashboard: Processes (the CPU card), Memory (what holds the RAM
-//! and swap), GPU and Network (which processes use them), Temperature (every sensor and fan, and what heats
-//! the machine) and Disk (what fills the drive, by category). Your own processes and apps can be quit with two
+//! and swap), GPU and Network (which processes use them), Temperature (every sensor and fan) and Disk (what fills the drive, by category). Your own processes and apps can be quit with two
 //! clicks, and force quit if they do not quit within 5 seconds.
 
 mod disk;
@@ -12,13 +11,14 @@ mod processes;
 mod temperature;
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use gpui::{
     Animation, AnimationExt, BoxShadow, ClickEvent, Context, Div, FontWeight, IntoElement, Pixels,
-    Size, div, ease_out_quint, point, prelude::*, px,
+    Size, Stateful, div, ease_out_quint, point, prelude::*, px,
 };
 use gtop_core::Snapshot;
 use gtop_core::format::bytes;
@@ -65,10 +65,10 @@ impl Page {
         }
     }
 
-    /// What the page reads besides the process list; `None` for the Disk page, which reads none of it.
+    /// What the page reads along with the process list; `None` for the pages that read no processes.
     fn wants(self) -> Option<Want> {
         match self {
-            Page::Disk => None,
+            Page::Disk | Page::Temperature => None,
             Page::Network => Some(Want {
                 net: true,
                 gpu: false,
@@ -77,7 +77,7 @@ impl Page {
                 net: false,
                 gpu: true,
             }),
-            Page::Processes | Page::Memory | Page::Temperature => Some(Want::default()),
+            Page::Processes | Page::Memory => Some(Want::default()),
         }
     }
 }
@@ -195,9 +195,40 @@ struct Pending {
     at: Instant,
 }
 
+/// The process row the user clicked. While one is picked it stays highlighted and its list keeps the order
+/// it had, so the row does not move away as the numbers change; the numbers themselves stay live.
+#[derive(Default)]
+pub struct Pick {
+    pid: Option<u32>,
+    /// The list's pids, in the order shown when the row was picked.
+    order: Rc<[u32]>,
+}
+
+impl Pick {
+    fn on(&self) -> bool {
+        self.pid.is_some()
+    }
+
+    /// Put `items` back in the order they had when the row was picked; rows that came since go after, in
+    /// their own order. Nothing changes while no row is picked.
+    pub fn arrange<T>(&self, items: &mut [T], pid: impl Fn(&T) -> u32) {
+        if !self.on() {
+            return;
+        }
+        let at: HashMap<u32, usize> = self
+            .order
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (*p, i))
+            .collect();
+        items.sort_by_key(|t| at.get(&pid(t)).copied().unwrap_or(usize::MAX));
+    }
+}
+
 /// Everything the pages keep between frames.
 pub struct Pages {
     pub page: Option<Page>,
+    pick: Pick,
     feed: Option<Feed>,
     arm: Option<(String, Instant)>,
     pending: Vec<Pending>,
@@ -217,6 +248,7 @@ impl Default for Pages {
     fn default() -> Self {
         Pages {
             page: None,
+            pick: Pick::default(),
             feed: None,
             arm: None,
             pending: Vec::new(),
@@ -237,18 +269,19 @@ impl Dashboard {
         let p = &mut self.pages;
         p.arm = None;
         p.note = None;
+        p.pick = Pick::default();
         match page.wants() {
             Some(want) => {
                 if p.feed.as_ref().is_none_or(|f| f.want != want) {
                     p.feed = Some(Feed::start(want));
                 }
             }
-            None => {
-                p.feed = None;
-                if let Some(d) = self.last.as_ref().and_then(|s| s.disk.as_ref()) {
-                    p.disk.opened(d);
-                }
-            }
+            None => p.feed = None,
+        }
+        if page == Page::Disk
+            && let Some(d) = self.last.as_ref().and_then(|s| s.disk.as_ref())
+        {
+            p.disk.opened(d);
         }
         match page {
             Page::Network => p.net = NetView::default(),
@@ -267,6 +300,7 @@ impl Dashboard {
             p.disk.closed = Some(Instant::now());
         }
         p.page = None;
+        p.pick = Pick::default();
         p.feed = None; // its thread ends at its next send
         p.arm = None;
         p.note = None;
@@ -317,6 +351,7 @@ impl Dashboard {
             return false;
         };
         match (page, key) {
+            (_, "escape") if self.pages.pick.on() => self.pages.pick = Pick::default(),
             (Page::Processes, "escape") if !self.pages.procs.filter.is_empty() => {
                 self.pages.procs.filter.clear();
             }
@@ -340,6 +375,45 @@ impl Dashboard {
             _ => return false,
         }
         true
+    }
+
+    /// A process row that can be picked: a click highlights it and holds the list still, a second click (or
+    /// Esc) lets it go. `order` is the list's pids as shown, kept as the order to hold.
+    fn pickable(
+        &self,
+        row: Div,
+        pid: u32,
+        order: &Rc<[u32]>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let picked = self.pages.pick.pid == Some(pid);
+        let order = order.clone();
+        let t = theme::p();
+        let (on, edge) = (t.selected, t.accent);
+        row.relative()
+            .id(("pick", pid as usize))
+            .cursor_pointer()
+            .when(picked, |r| {
+                r.bg(on).hover(move |s| s.bg(on)).child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(2.))
+                        .bg(edge),
+                )
+            })
+            .on_click(cx.listener(move |d, _: &ClickEvent, _, cx| {
+                let pick = &mut d.pages.pick;
+                if pick.pid == Some(pid) {
+                    *pick = Pick::default();
+                } else {
+                    pick.pid = Some(pid);
+                    pick.order = order.clone();
+                }
+                cx.notify();
+            }))
     }
 
     /// Press a dangerous button: the first press arms it, the second returns true.
@@ -412,7 +486,7 @@ impl Dashboard {
             Page::Processes => self.processes_page(time, cx),
             Page::Memory => self.memory_page(snap, time, width, cx),
             Page::Gpu => self.gpu_page(snap, time, cx),
-            Page::Temperature => self.temperature_page(snap, time, cx),
+            Page::Temperature => self.temperature_page(snap),
             Page::Disk => self.disk_page(snap, time, width, cx),
             Page::Network => self.network_page(snap, time, cx),
         };

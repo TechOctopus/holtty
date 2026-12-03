@@ -2,6 +2,7 @@
 //! video memory it holds, sorted by either.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use gpui::{ClickEvent, Context, Div, div, prelude::*, px};
 use gtop_core::Snapshot;
@@ -69,7 +70,8 @@ impl Dashboard {
             Sort::Usage => u.usage.unwrap_or(0.0) as f64,
             Sort::Memory => u.memory.unwrap_or(0) as f64,
         };
-        let top = items.first().map_or(0.0, |(u, _)| metric(u));
+        self.pages.pick.arrange(&mut items, |(u, _)| u.pid);
+        let top = items.iter().map(|(u, _)| metric(u)).fold(0.0, f64::max);
         let several = items.iter().any(|(u, _)| !u.device.is_empty());
         let has_memory = items.iter().any(|(u, _)| u.memory.is_some());
 
@@ -131,6 +133,7 @@ impl Dashboard {
                     move |d, _: &ClickEvent, _, cx| {
                         d.pages.gpu.sort = to;
                         d.pages.gpu.shown = SHOWN;
+                        d.pages.pick = super::Pick::default();
                         d.pages.arm = None;
                         cx.notify();
                     },
@@ -152,7 +155,8 @@ impl Dashboard {
             });
 
         let shown = items.len().min(view.shown);
-        let rows: Vec<Div> = items
+        let order: Rc<[u32]> = items.iter().take(shown).map(|(u, _)| u.pid).collect();
+        let rows: Vec<_> = items
             .iter()
             .take(shown)
             .map(|(u, p)| {
@@ -191,7 +195,7 @@ impl Dashboard {
                 if !p.mine {
                     lines.push(div().child(format!("as {}", p.user)));
                 }
-                row(main, lines)
+                self.pickable(row(main, lines), p.pid, &order, cx)
             })
             .collect();
         let mut list = card().child(tools);
