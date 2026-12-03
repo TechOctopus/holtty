@@ -1,0 +1,63 @@
+---
+import "@/styles/global.css";
+
+interface Props {
+  title: string;
+  description: string;
+  /** A longer title for link previews, where the name alone says little. */
+  shareTitle?: string;
+  /** schema.org data for this page. */
+  jsonLd?: object;
+}
+
+const { title, description, shareTitle = title, jsonLd } = Astro.props;
+const canonical = new URL(Astro.url.pathname, Astro.site).href;
+const ogImage = new URL("/og.png", Astro.site).href;
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <!-- Name the visitor's system on <html> before the first paint, so the right download shows without a flash.
+         Phones and tablets get none: Holtty runs on desktops, so they see every system. -->
+    <script is:inline>
+      (() => {
+        const ua = navigator.userAgent, root = document.documentElement;
+        let os = null;
+        if (/Android|iPhone|iPad|iPod/i.test(ua)) root.dataset.mobile = "";
+        else if (/Win/i.test(ua)) os = "win";
+        // iPadOS sends a Mac user agent; only the touch screen tells it apart.
+        else if (/Mac/i.test(ua)) navigator.maxTouchPoints > 1 ? (root.dataset.mobile = "") : (os = "mac");
+        else if (/Linux|X11|CrOS/i.test(ua)) os = "linux";
+        if (os) root.dataset.os = os;
+      })();
+    </script>
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <link rel="canonical" href={canonical} />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta name="theme-color" content="#000000" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Holtty" />
+    <meta property="og:title" content={shareTitle} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={canonical} />
+    <meta property="og:image" content={ogImage} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Holtty, written in dots above a CPU graph that runs from green to red." />
+    <meta name="twitter:card" content="summary_large_image" />
+    {jsonLd && <script type="application/ld+json" set:html={JSON.stringify(jsonLd)} />}
+  </head>
+  <body>
+    <a
+      href="#main"
+      class="fixed top-3 left-3 z-50 -translate-y-20 rounded-lg bg-foreground px-4 py-2 text-sm font-semibold text-background focus:translate-y-0"
+      >Skip to content</a
+    >
+    <slot />
+  </body>
+</html>

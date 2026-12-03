@@ -1,0 +1,83 @@
+---
+import { Badge } from "@/components/ui/badge";
+import { buttonVariants } from "@/components/ui/button";
+import { PLATFORMS, SYSTEMS } from "@/lib/platform";
+import type { Release } from "@/lib/release";
+
+interface Props {
+  release: Release;
+}
+const { release } = Astro.props;
+
+/** The file a link downloads, or the build's usual name when the link opens a release page. */
+const fileName = (url: string, suffix: string) => {
+  const last = url.split("/").pop() ?? "";
+  return last.endsWith(suffix) ? last : `holtty-${suffix}`;
+};
+---
+
+<div class="grid gap-3 md:grid-cols-3">
+  {
+    SYSTEMS.map((os) => {
+      const p = PLATFORMS[os];
+      return (
+        <div class="dl flex flex-col gap-1.5 rounded-2xl border bg-card p-5" data-system={os}>
+          <h3 class="flex items-baseline justify-between gap-2 text-lg font-semibold">
+            {p.label}
+            <span class="dl-arch text-xs font-medium text-faint">{p.arch}</span>
+            <Badge className="dl-you hidden">Your system</Badge>
+          </h3>
+          <p class="dl-note mb-3 flex-1 text-sm text-muted-foreground">
+            <span class="dl-you-arch hidden">{p.arch}. </span>
+            {p.note}
+          </p>
+          <a href={release.downloads[os]} class:list={[buttonVariants({ variant: "outline", size: "lg" }), "dl-get h-10 rounded-full"]}>
+            <svg class="size-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M8 2v8m-3.5-3.5L8 10l3.5-3.5M3 13.5h10" />
+            </svg>
+            Download for {p.label}
+          </a>
+          <code class="dl-file mt-1 text-center font-mono text-[11.5px] text-faint">
+            {fileName(release.downloads[os], p.suffix)}
+          </code>
+        </div>
+      );
+    })
+  }
+</div>
+
+<style>
+  /* The visitor's system comes first and stands out. */
+  :global(:root[data-os="mac"]) .dl[data-system="mac"],
+  :global(:root[data-os="win"]) .dl[data-system="win"],
+  :global(:root[data-os="linux"]) .dl[data-system="linux"] {
+    order: -1;
+    background: var(--foreground);
+    color: var(--background);
+    border-color: var(--foreground);
+
+    & .dl-arch {
+      display: none;
+    }
+    & .dl-you,
+    & .dl-you-arch {
+      display: inline;
+    }
+    & .dl-you {
+      display: inline-flex;
+      background: var(--background);
+      color: var(--foreground);
+    }
+    & .dl-note {
+      color: #3a3a3a;
+    }
+    & .dl-get {
+      background: var(--background);
+      color: var(--foreground);
+      border-color: var(--background);
+    }
+    & .dl-file {
+      color: #555;
+    }
+  }
+</style>

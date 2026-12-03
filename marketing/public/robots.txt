@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://holtty.davydautech.org/sitemap.xml

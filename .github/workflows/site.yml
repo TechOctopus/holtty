@@ -1,0 +1,27 @@
+# The website in marketing/: type-check and build it when it changes. Vercel deploys it.
+name: Website
+
+on:
+  push:
+    branches: [main]
+    paths: ["marketing/**", ".github/workflows/site.yml"]
+  pull_request:
+    paths: ["marketing/**", ".github/workflows/site.yml"]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: marketing
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: marketing/package-lock.json
+      - run: npm ci
+      - run: npm run build
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

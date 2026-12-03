@@ -1,0 +1,88 @@
+---
+// One large CPU graph across the page, scrolling right to left. The pointer adds load where it is.
+---
+
+<div class="load-band relative h-[150px] cursor-crosshair touch-pan-y" aria-hidden="true">
+  <canvas class="absolute inset-0 size-full"></canvas>
+  <span class="band-hint pointer-events-none absolute -top-7 right-5 text-xs text-faint sm:right-8"></span>
+</div>
+
+<script>
+  import { FG, mix, ramp, rgba } from "@/lib/color";
+
+  const band = document.querySelector<HTMLElement>(".load-band")!;
+  const cv = band.querySelector("canvas")!;
+  const hint = band.querySelector<HTMLElement>(".band-hint")!;
+  hint.textContent = matchMedia("(pointer: coarse)").matches ? "Touch here to add load" : "Move your pointer here to add load";
+
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const SP = 13, R = 2.6;
+  const hist: number[] = [];
+  let ptr: number | null = null, tick = 0, last = 0, visible = true;
+  // A calm baseline with a spike now and then.
+  const sample = (i: number) =>
+    0.32 + 0.16 * Math.sin(i * 0.19) + 0.12 * Math.sin(i * 0.053 + 1) + (Math.random() < 0.08 ? 0.3 : 0) + Math.random() * 0.08;
+
+  const point = (e: PointerEvent) => {
+    const r = cv.getBoundingClientRect();
+    ptr = ((e.clientX - r.left) * cv.clientWidth) / r.width;
+    if (reduce) draw(false);
+  };
+  band.addEventListener("pointermove", point);
+  band.addEventListener("pointerdown", point);
+  band.addEventListener("pointerleave", () => (ptr = null));
+  new IntersectionObserver((es) => (visible = es[0].isIntersecting)).observe(band);
+
+  function draw(sparks: boolean) {
+    const dpr = Math.min(2, devicePixelRatio || 1), w = cv.clientWidth, h = cv.clientHeight;
+    if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
+      cv.width = Math.round(w * dpr);
+      cv.height = Math.round(h * dpr);
+    }
+    const ctx = cv.getContext("2d")!;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    const cols = Math.ceil(w / SP), rows = Math.floor(h / SP);
+    while (hist.length < cols) hist.unshift(sample(tick - hist.length));
+    for (let x = 0; x < cols; x++) {
+      const px = SP / 2 + x * SP;
+      let v = hist[hist.length - cols + x];
+      if (ptr !== null) v = Math.max(v, Math.exp(-((px - ptr) ** 2) / 4200) * 0.95);
+      const n = Math.round(v * rows);
+      for (let y = 0; y < rows; y++) {
+        const py = h - SP / 2 - y * SP;
+        ctx.beginPath();
+        if (y >= n) {
+          ctx.fillStyle = "rgba(237,237,237,0.07)";
+          ctx.arc(px, py, R * 0.8, 0, 6.2832);
+        } else {
+          const c = ramp("cpu", (y / (rows - 1)) * 100);
+          if (sparks && Math.random() < 0.02) {
+            ctx.fillStyle = rgba(mix(c, FG, 0.7));
+            ctx.arc(px, py, R * 1.25, 0, 6.2832);
+          } else {
+            ctx.fillStyle = rgba(c, 0.5 + (0.5 * (y + 1)) / n);
+            ctx.arc(px, py, R, 0, 6.2832);
+          }
+        }
+        ctx.fill();
+      }
+    }
+  }
+
+  function loop(t: number) {
+    if (visible && document.visibilityState === "visible" && t - last > (reduce ? 1500 : 120)) {
+      last = t;
+      tick++;
+      if (tick % 4 === 0 || reduce) {
+        hist.push(sample(tick));
+        if (hist.length > 400) hist.shift();
+      }
+      draw(!reduce);
+    }
+    requestAnimationFrame(loop);
+  }
+  draw(false);
+  requestAnimationFrame(loop);
+  new ResizeObserver(() => draw(false)).observe(cv);
+</script>

@@ -1,0 +1,141 @@
+---
+import { cn } from "@/lib/utils";
+import { buttonVariants } from "@/components/ui/button";
+import Demo from "@/components/Demo";
+import Download from "@/components/Download.astro";
+import GitHubIcon from "@/components/GitHubIcon.astro";
+import LoadBand from "@/components/LoadBand.astro";
+import Logo from "@/components/Logo.astro";
+import Support from "@/components/Support";
+import Layout from "@/layouts/Layout.astro";
+import { PLATFORMS, SYSTEMS } from "@/lib/platform";
+import { latestRelease, REPO_URL } from "@/lib/release";
+
+const release = await latestRelease();
+
+const title = "Holtty";
+const description =
+  "One app for everything your computer is doing: CPU, memory, GPU, temperature, disk and network, live in one window. Free for macOS, Windows and Linux.";
+
+const jsonLd = {
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  name: "Holtty",
+  description,
+  applicationCategory: "UtilitiesApplication",
+  operatingSystem: "macOS, Windows, Linux",
+  offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+  ...(release.version && { softwareVersion: release.version }),
+  downloadUrl: release.url,
+  codeRepository: REPO_URL,
+  license: "https://opensource.org/licenses/MIT",
+};
+
+// The hero's button for each system; Layout.astro's script picks one before the first paint.
+const SHOW = { mac: "os-mac:inline-flex", win: "os-win:inline-flex", linux: "os-linux:inline-flex" } as const;
+const primary = cn(buttonVariants({ size: "lg" }), "h-12 gap-2.5 rounded-full px-6 text-[15px] font-semibold");
+const section = "mx-auto max-w-6xl px-5 pt-20 sm:px-8 sm:pt-28";
+const heading = "font-display text-[clamp(36px,6vw,52px)] leading-none font-extrabold tracking-[0.01em]";
+---
+
+<Layout title={title} shareTitle="Holtty: one app for everything your computer is doing" description={description} jsonLd={jsonLd}>
+  <header class="mx-auto flex h-16 max-w-6xl items-center gap-6 px-5 sm:px-8">
+    <Logo />
+    <nav aria-label="Main" class="ml-auto flex gap-6 text-sm text-muted-foreground">
+      <a class="hidden hover:text-foreground sm:inline" href="#try">Demo</a>
+      <a class="hidden hover:text-foreground sm:inline" href="#pages">Features</a>
+      <a class="hidden hover:text-foreground sm:inline" href="#download">Download</a>
+      <a class="inline-flex items-center gap-2 hover:text-foreground" href={REPO_URL}><GitHubIcon />GitHub</a>
+    </nav>
+  </header>
+
+  <main id="main">
+    <section class="mx-auto max-w-6xl px-5 pt-10 sm:px-8 sm:pt-16" aria-labelledby="hero-title">
+      <h1 id="hero-title" class="mb-8 font-display text-[clamp(80px,17vw,188px)] leading-[0.84] font-extrabold tracking-[0.01em]">
+        Holtty
+      </h1>
+      <p class="mb-9 max-w-[36em] text-lg leading-relaxed text-muted-foreground">
+        CPU, memory, GPU, temperature, disk and network, live in one window. Open any of them to see which apps are behind the
+        number, and quit or clean up what you don’t need.
+      </p>
+      <div class="flex flex-wrap items-center gap-x-6 gap-y-4">
+        {
+          SYSTEMS.map((os) => (
+            <a href={release.downloads[os]} class={cn(primary, "hidden", SHOW[os])}>
+              <svg class="size-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M8 2v8m-3.5-3.5L8 10l3.5-3.5M3 13.5h10" />
+              </svg>
+              Download for {PLATFORMS[os].label}
+            </a>
+          ))
+        }
+        <a href="#download" class={cn(primary, "os-mac:hidden os-win:hidden os-linux:hidden")}>Download</a>
+        <p class="text-sm text-faint">
+          {release.version ? `Version ${release.version}, free` : "Free"} and open source.{" "}
+          <a class="text-muted-foreground underline underline-offset-4 hover:text-foreground" href="#download">Other systems</a>
+        </p>
+      </div>
+    </section>
+
+    <div class="mt-16 sm:mt-20">
+      <LoadBand />
+    </div>
+
+    <section id="try" class={section} aria-labelledby="try-title">
+      <div class="mb-2 max-w-xl">
+        <h2 id="try-title" class={heading}>Try it</h2>
+        <p class="mt-3 text-muted-foreground">
+          This is Holtty with simulated readings. Click a card to open its page; Esc goes back. Switch systems to see how it looks on
+          each.
+        </p>
+      </div>
+      <div>
+        <Demo client:visible />
+      </div>
+    </section>
+
+    <section id="pages" class={section} aria-labelledby="pages-title">
+      <h2 id="pages-title" class={heading}>Behind each card</h2>
+      <p class="mt-3 mb-8 max-w-xl text-muted-foreground">
+        Six cards with 10-minute graphs. Each opens a page that answers the next question. Here is what each page shows, and where the
+        systems differ.
+      </p>
+      <Support />
+
+      <div class="mt-16 grid items-center gap-6 md:grid-cols-[0.8fr_1.2fr] md:gap-10">
+        <div>
+          <h3 class="mb-2 text-[22px] leading-tight font-semibold">Also in the terminal</h3>
+          <p class="text-muted-foreground">
+            <code class="font-mono text-[0.92em] text-foreground">holtty</code> prints every reading once. Add{" "}
+            <code class="font-mono text-[0.92em] text-foreground">--json</code> to use them in a script.
+          </p>
+        </div>
+        <pre
+          class="overflow-x-auto rounded-xl border bg-card px-5 py-4 font-mono text-[12.5px] leading-relaxed text-muted-foreground"><span class="text-foreground">$ holtty</span>
+CPU       21%
+Model     Intel Core i7-7700HQ · 4 cores, 8 threads · 3384 MHz
+  Core 0   46%  74°C
+  Core 1   41%  64°C
+Load      3.65 2.69 2.49
+
+Memory    4.27 GiB of 14.9 GiB used (29%)
+Swap      3.53 GiB of 4.00 GiB</pre>
+      </div>
+    </section>
+
+    <section id="download" class={section} aria-labelledby="download-title">
+      <h2 id="download-title" class={heading}>Download</h2>
+      <p class="mt-3 mb-8 max-w-xl text-muted-foreground">
+        Every build comes from the <a class="text-foreground underline underline-offset-4" href={release.url}>latest release on GitHub</a>,
+        with checksums in SHA256SUMS.{" "}
+        <span class="hidden mobile:inline">Holtty runs on computers; pick the system yours uses.</span>
+      </p>
+      <Download release={release} />
+    </section>
+  </main>
+
+  <footer class="mx-auto mt-24 flex max-w-6xl flex-wrap items-center justify-between gap-x-6 gap-y-3 border-t px-5 pt-10 pb-10 text-sm text-faint sm:px-8">
+    <Logo size={20} class="text-foreground" />
+    <span>MIT licensed. <a class="text-muted-foreground hover:text-foreground" href={REPO_URL}>Source on GitHub</a></span>
+  </footer>
+</Layout>

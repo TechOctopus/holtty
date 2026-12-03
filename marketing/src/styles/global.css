@@ -1,0 +1,113 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
+@import "@fontsource-variable/doto";
+
+/* The visitor's system, set on <html> before the first paint (see Layout.astro). */
+@custom-variant os-mac (:root[data-os="mac"] &);
+@custom-variant os-win (:root[data-os="win"] &);
+@custom-variant os-linux (:root[data-os="linux"] &);
+@custom-variant mobile (:root[data-mobile] &);
+
+@theme inline {
+  --font-sans: "Geist Variable", system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, Menlo, Consolas, monospace;
+  --font-display: "Doto Variable", var(--font-mono);
+  --font-heading: var(--font-display);
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-faint: var(--faint);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-heat-low: var(--heat-low);
+  --color-heat-mid: var(--heat-mid);
+  --color-heat-high: var(--heat-high);
+
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+/* Holtty's own night palette (crates/holtty-core/src/ramp.rs, theme). The site has one theme: the app's dark one. */
+:root {
+  color-scheme: dark;
+  --background: #000000;
+  --foreground: #f5f5f5;
+  --card: #111111;
+  --card-foreground: #f5f5f5;
+  --popover: #111111;
+  --popover-foreground: #f5f5f5;
+  --primary: #f5f5f5;
+  --primary-foreground: #000000;
+  --secondary: #1e1e1e;
+  --secondary-foreground: #f5f5f5;
+  --muted: #1e1e1e;
+  --muted-foreground: #a1a1a1;
+  --accent: #1e1e1e;
+  --accent-foreground: #f5f5f5;
+  --destructive: #f13242;
+  --border: #2c2c2c;
+  --input: #2c2c2c;
+  --ring: #a1a1a1;
+  --faint: #6b6b6b;
+  /* The CPU heat ramp: the only colour on the page outside the graphs. */
+  --heat-low: #50f095;
+  --heat-mid: #f2e266;
+  --heat-high: #fa1e1e;
+  /* Chart colours follow the app's series: CPU, memory apps, GPU, download, upload. */
+  --chart-1: #50f095;
+  --chart-2: #569cff;
+  --chart-3: #76b900;
+  --chart-4: #2ed3b0;
+  --chart-5: #a061d1;
+  --radius: 0.75rem;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    @apply bg-background font-sans text-foreground antialiased;
+    font-variant-numeric: tabular-nums;
+    scroll-behavior: smooth;
+    -webkit-text-size-adjust: 100%;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+  }
+  :focus-visible {
+    @apply rounded-sm outline-2 outline-offset-2 outline-foreground;
+  }
+  ::selection {
+    background: color-mix(in srgb, var(--heat-low) 35%, transparent);
+  }
+}
