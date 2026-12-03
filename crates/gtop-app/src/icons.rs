@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use gpui::{AssetSource, Hsla, SharedString, Svg, prelude::*, px, svg};
 
 /// Icon bodies on a 24 × 24 grid, stroked 1.75 px with round ends.
-const ICONS: [(&str, &str); 19] = [
+const ICONS: [(&str, &str); 21] = [
     (
         "folder",
         r#"<path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H9l2 2.5h7.5A2.5 2.5 0 0 1 21 10v7.5a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5v-10Z"/>"#,
@@ -66,6 +66,14 @@ const ICONS: [(&str, &str); 19] = [
     (
         "trash",
         r#"<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/>"#,
+    ),
+    (
+        "thermometer",
+        r#"<path d="M14 14.5V5a2 2 0 0 0-4 0v9.5a4 4 0 1 0 4 0Z"/><path d="M12 11v6"/>"#,
+    ),
+    (
+        "fan",
+        r#"<circle cx="12" cy="12" r="1.75"/><path d="M12 10.25C11 7 11.5 3.5 14 3.5c2.5 0 2.5 3.5-.25 6.25M13.75 12c3.25-1 6.75-.5 6.75 2s-3.5 2.5-6.25-.25M12 13.75c1 3.25.5 6.75-2 6.75s-2.5-3.5.25-6.25M10.25 12C7 13 3.5 12.5 3.5 10s3.5-2.5 6.25.25"/>"#,
     ),
 ];
 

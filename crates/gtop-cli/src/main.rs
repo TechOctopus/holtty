@@ -116,7 +116,7 @@ fn report(s: &Snapshot) -> String {
                 .map_or(String::new(), |l| format!(" ({l})"))
         ),
     );
-    for x in &t.sensors {
+    for x in t.sensors.iter().take(8) {
         line(&format!("  {}", x.label), format!("{:.0}°C", x.celsius));
     }
     for f in &t.fans {

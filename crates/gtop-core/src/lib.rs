@@ -12,6 +12,7 @@ pub mod ramp;
 pub mod remove;
 pub mod sampler;
 pub mod storage;
+pub mod usage;
 pub mod view;
 
 mod platform;

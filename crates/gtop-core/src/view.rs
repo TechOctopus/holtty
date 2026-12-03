@@ -252,7 +252,7 @@ fn gpu(s: &Snapshot) -> Gpu {
 
 /// "coretemp Package id 0" → "Package id 0", "nvme Composite WD..." → "nvme Composite WD",
 /// "acpitz temp1" → "acpitz", "cpu_thermal temp1" → "CPU", "rp1_adc temp1" → "RP1 I/O".
-fn sensor_label(label: &str) -> String {
+pub fn sensor_label(label: &str) -> String {
     let l = label.strip_prefix("coretemp ").unwrap_or(label);
     let mut words: Vec<&str> = l.split_whitespace().collect();
     // hwmon names inputs without a label "temp1", "temp2"…; the chip's name says more on its own.

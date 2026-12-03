@@ -1,11 +1,15 @@
-//! The pages a card opens in a dialog over the dashboard: Processes (the
-//! CPU card), Memory (what holds the RAM and swap) and Disk (what fills the drive, by category). Your own
-//! processes and apps can be quit with two clicks, and force quit if they do not quit within 5 seconds.
+//! The pages a card opens in a dialog over the dashboard: Processes (the CPU card), Memory (what holds the RAM
+//! and swap), GPU and Network (which processes use them), Temperature (every sensor and fan, and what heats
+//! the machine) and Disk (what fills the drive, by category). Your own processes and apps can be quit with two
+//! clicks, and force quit if they do not quit within 5 seconds.
 
 mod disk;
+mod gpu;
 pub mod kit;
 mod memory;
+mod network;
 mod processes;
+mod temperature;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
@@ -19,14 +23,18 @@ use gpui::{
 use gtop_core::Snapshot;
 use gtop_core::format::bytes;
 use gtop_core::procs::{self, Group, Process, Processes, Ram};
+use gtop_core::usage::{GpuUsage, GpuUse, NetUsage, NetUse};
 
 use crate::Dashboard;
 use crate::theme::{self, p, space, text};
 
 pub use disk::DiskView;
+use gpu::GpuView;
 use kit::{border, icon_button};
 use memory::MemView;
+use network::NetView;
 use processes::ProcView;
+pub use temperature::TempLog;
 
 /// How often the process list is read while a page shows it.
 const REFRESH: Duration = Duration::from_secs(2);
@@ -39,7 +47,10 @@ const ARMED: Duration = Duration::from_secs(5);
 pub enum Page {
     Processes,
     Memory,
+    Gpu,
+    Temperature,
     Disk,
+    Network,
 }
 
 impl Page {
@@ -47,13 +58,42 @@ impl Page {
         match self {
             Page::Processes => "Processes",
             Page::Memory => "Memory",
+            Page::Gpu => "GPU",
+            Page::Temperature => "Temperature",
             Page::Disk => "Disk",
+            Page::Network => "Network",
+        }
+    }
+
+    /// What the page reads besides the process list; `None` for the Disk page, which reads none of it.
+    fn wants(self) -> Option<Want> {
+        match self {
+            Page::Disk => None,
+            Page::Network => Some(Want {
+                net: true,
+                gpu: false,
+            }),
+            Page::Gpu => Some(Want {
+                net: false,
+                gpu: true,
+            }),
+            Page::Processes | Page::Memory | Page::Temperature => Some(Want::default()),
         }
     }
 }
 
+/// Which per-process readings the feed takes along with the process list.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Want {
+    net: bool,
+    gpu: bool,
+}
+
 enum Msg {
     List(Vec<Process>),
+    /// `None` where the system cannot tell which process uses the network or GPU.
+    Net(Option<Vec<NetUse>>),
+    Gpu(Option<Vec<GpuUse>>),
     Note(String),
 }
 
@@ -65,16 +105,21 @@ struct Order {
 
 /// The process list, read on its own thread while a page shows it.
 struct Feed {
+    want: Want,
     rx: Receiver<Msg>,
     orders: Sender<Order>,
     list: Vec<Process>,
     groups: Vec<Group>,
     ram: Option<Ram>,
     loaded: bool,
+    /// Each process's traffic and GPU use, when the page wants them: `None` until the first reading,
+    /// `Some(None)` where the system cannot tell.
+    net: Option<Option<Vec<NetUse>>>,
+    gpu: Option<Option<Vec<GpuUse>>>,
 }
 
 impl Feed {
-    fn start() -> Self {
+    fn start(want: Want) -> Self {
         let (tx, rx) = mpsc::channel();
         let (orders, inbox) = mpsc::channel::<Order>();
         thread::Builder::new()
@@ -84,11 +129,30 @@ impl Feed {
                     let _ = tx.send(Msg::Note("The processes could not be read.".into()));
                     return;
                 };
+                // Network and GPU use are differences too; their first reading is the baseline.
+                let mut net = want.net.then(NetUsage::new).flatten();
+                if want.net && net.is_none() {
+                    let _ = tx.send(Msg::Net(None));
+                }
+                let mut gpu = want.gpu.then(GpuUsage::new);
+                if let Some(g) = gpu.as_mut()
+                    && g.read().is_none()
+                {
+                    let _ = tx.send(Msg::Gpu(None));
+                    gpu = None;
+                }
                 // CPU use is a difference: a first short interval so the list does not open empty.
                 thread::sleep(Duration::from_millis(400));
                 loop {
                     if tx.send(Msg::List(p.read())).is_err() {
                         return;
+                    }
+                    // A reading that failed this time keeps the last one on the page.
+                    if let Some(n) = net.as_mut().and_then(NetUsage::read) {
+                        let _ = tx.send(Msg::Net(Some(n)));
+                    }
+                    if let Some(g) = gpu.as_mut() {
+                        let _ = tx.send(Msg::Gpu(g.read()));
                     }
                     match inbox.recv_timeout(REFRESH) {
                         Ok(order) => {
@@ -106,12 +170,15 @@ impl Feed {
             })
             .expect("process thread");
         Feed {
+            want,
             rx,
             orders,
             list: Vec::new(),
             groups: Vec::new(),
             ram: None,
             loaded: false,
+            net: None,
+            gpu: None,
         }
     }
 }
@@ -139,6 +206,10 @@ pub struct Pages {
     note: Option<(String, bool)>,
     procs: ProcView,
     mem: MemView,
+    net: NetView,
+    gpu: GpuView,
+    /// Every temperature sensor over the last 10 minutes, kept while the dashboard runs.
+    pub temps: TempLog,
     pub disk: DiskView,
 }
 
@@ -153,6 +224,9 @@ impl Default for Pages {
             note: None,
             procs: ProcView::default(),
             mem: MemView::default(),
+            net: NetView::default(),
+            gpu: GpuView::default(),
+            temps: TempLog::default(),
             disk: DiskView::load(),
         }
     }
@@ -163,18 +237,23 @@ impl Dashboard {
         let p = &mut self.pages;
         p.arm = None;
         p.note = None;
-        match page {
-            Page::Processes | Page::Memory => {
-                if p.feed.is_none() {
-                    p.feed = Some(Feed::start());
+        match page.wants() {
+            Some(want) => {
+                if p.feed.as_ref().is_none_or(|f| f.want != want) {
+                    p.feed = Some(Feed::start(want));
                 }
             }
-            Page::Disk => {
+            None => {
                 p.feed = None;
                 if let Some(d) = self.last.as_ref().and_then(|s| s.disk.as_ref()) {
                     p.disk.opened(d);
                 }
             }
+        }
+        match page {
+            Page::Network => p.net = NetView::default(),
+            Page::Gpu => p.gpu = GpuView::default(),
+            _ => {}
         }
         if page == Page::Memory {
             p.mem.opened();
@@ -212,6 +291,8 @@ impl Dashboard {
                         feed.loaded = true;
                         p.note = settle(&mut p.pending, &mut p.stuck, &feed.list).or(p.note.take());
                     }
+                    Ok(Msg::Net(n)) => feed.net = Some(n),
+                    Ok(Msg::Gpu(g)) => feed.gpu = Some(g),
                     Ok(Msg::Note(n)) => p.note = Some((n, true)),
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => {
@@ -330,7 +411,10 @@ impl Dashboard {
         let body = match page {
             Page::Processes => self.processes_page(time, cx),
             Page::Memory => self.memory_page(snap, time, width, cx),
+            Page::Gpu => self.gpu_page(snap, time, cx),
+            Page::Temperature => self.temperature_page(snap, time, cx),
             Page::Disk => self.disk_page(snap, time, width, cx),
+            Page::Network => self.network_page(snap, time, cx),
         };
         let t = p();
         // The title lines up with the cards' left edge and the close button's glyph with their right edge.

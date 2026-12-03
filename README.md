@@ -17,6 +17,13 @@ storage and network. In the app, clicking a card opens a page:
   or memory, and quit your own processes with two clicks.
 - **Memory**: RAM and swap by what holds them (your apps, the system, files in RAM, the kernel, the cache).
   Apps are grouped by the service or app that started them; open one to see its processes.
+- **GPU**: which processes use the GPU, with each one's share of it and the video memory it holds (NVIDIA
+  through its driver; Intel, AMD and other GPUs on Linux from the kernel; Apple GPUs from the IORegistry).
+- **Temperature**: every sensor with its range over the last 10 minutes, the fans, and the processes using the
+  most CPU, which is what heats the machine.
+- **Network**: which processes use the network, download and upload now and since the page opened (macOS
+  through `nettop`; Linux from the kernel's TCP statistics, so UDP traffic such as QUIC is not split by
+  process). Windows does not say which process uses the network.
 - **Disk** (Storage card): what fills each drive, by category (Apps, Developer, Documents, Caches, Trash…),
   with labels for what is probably junk, where the space inside a folder really is, and buttons to move
   things to the Trash or clear caches. Folders the system needs are never touched.

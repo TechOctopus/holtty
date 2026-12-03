@@ -28,7 +28,9 @@ use crate::dots::{Fill, Graph, Series};
 use crate::pages::{Page, Pages};
 use crate::stats::Stats;
 use crate::theme::{p, space, text};
-use crate::widgets::{CARD, caption, card, chips, kv, mark, meter_row, reading, value};
+use crate::widgets::{
+    CARD, caption, caption_hint, card, chips, kv, mark, meter_row, reading, value,
+};
 
 /// Frames per second for the twinkle; the readings themselves come once a second.
 const FRAME: Duration = Duration::from_millis(83);
@@ -115,6 +117,7 @@ impl Dashboard {
                     let mut fresh = d.poll_pages() | d.stats.poll();
                     while let Ok(snap) = d.readings.try_recv() {
                         d.history.push(Point::from(&snap));
+                        d.pages.temps.record(&snap.temperature);
                         d.last = Some(snap);
                         fresh = true;
                     }
@@ -289,10 +292,14 @@ impl Dashboard {
             time,
         );
         let network = network_card(&cards, full, net_graph);
-        // CPU opens the processes, Memory what holds it, Storage what fills the drive.
+        // CPU opens the processes, Memory what holds it, GPU and Network who uses them, Temperature every
+        // sensor, Storage what fills the drive.
         let cpu = openable(cpu, "cpu-card", Page::Processes, cx);
         let memory = openable(memory, "memory-card", Page::Memory, cx);
+        let gpu = openable(gpu, "gpu-card", Page::Gpu, cx);
+        let temp = openable(temp, "temp-card", Page::Temperature, cx);
         let storage = openable(storage, "storage-card", Page::Disk, cx);
+        let network = openable(network, "network-card", Page::Network, cx);
         let overlay = self.page_overlay(snap, time, window.viewport_size(), cx);
 
         let top = [
@@ -465,7 +472,7 @@ fn gpu_card(cards: &Cards, full: bool, graph: Graph) -> gpui::Div {
     card("GPU", &g.meta)
         .child(reading(&g.value, "%", full))
         .child(sized(graph.element(), full, false))
-        .child(caption("10 min", "", "now", false))
+        .child(caption("10 min", "Show processes", "now", true))
         .when(full, |c| {
             c.child(rows.children(g.rows.iter().map(|(k, v)| kv(k, v))))
         })
@@ -476,7 +483,12 @@ fn temp_card(cards: &Cards, full: bool, graph: Graph) -> gpui::Div {
     let mut c = card("Temperature", &t.meta)
         .child(reading(&t.value, "°C", full))
         .child(sized(graph.element(), full, false))
-        .child(caption("10 min · 0–100 °C", "", "now", false));
+        .child(caption_hint(
+            "10 min",
+            "0–100 °C",
+            "Show every sensor",
+            "now",
+        ));
     if !full {
         return c;
     }
@@ -593,7 +605,12 @@ fn network_card(cards: &Cards, full: bool, graph: Graph) -> gpui::Div {
                     .flex_1()
                     .min_w(px(0.))
                     .child(sized(graph.element(), full, true))
-                    .child(caption("10 min", &n.scale_label, "now", false)),
+                    .child(caption_hint(
+                        "10 min",
+                        &n.scale_label,
+                        "Show processes",
+                        "now",
+                    )),
             ),
     )
 }

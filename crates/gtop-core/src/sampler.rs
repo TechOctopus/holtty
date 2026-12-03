@@ -139,7 +139,7 @@ pub struct Temperature {
     pub hottest_label: Option<String>,
     /// Per logical CPU, where the platform maps core sensors to CPUs (Intel on Linux).
     pub per_cpu: Vec<Option<f32>>,
-    /// The hottest sensors otherwise, hottest first.
+    /// Every sensor, hottest first.
     pub sensors: Vec<Sensor>,
     /// Fans with a speed sensor (Linux).
     pub fans: Vec<Fan>,
@@ -435,7 +435,6 @@ impl Sampler {
             .min_by_key(|(rank, _)| *rank)
             .map(|(_, s)| s.clone());
         let per_cpu = platform::per_cpu_temperatures(threads);
-        sensors.truncate(8);
         Temperature {
             cpu: cpu.as_ref().map(|s| s.celsius),
             cpu_label: cpu.map(|s| s.label),

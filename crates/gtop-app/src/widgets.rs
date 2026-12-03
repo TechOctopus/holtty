@@ -139,6 +139,45 @@ pub fn caption(left: &str, mid: &str, right: &str, hint: bool) -> Div {
         .child(right.to_string())
 }
 
+/// A caption whose middle reads `mid`, and `hint` (what a click on the card does) while the card is pointed at.
+pub fn caption_hint(left: &str, mid: &str, hint: &str, right: &str) -> Div {
+    let t = p();
+    let swap = div()
+        .relative()
+        .flex()
+        .justify_center()
+        .min_w(px(0.))
+        .text_color(t.muted)
+        .child(
+            div()
+                .truncate()
+                .group_hover(CARD, |s| s.opacity(0.))
+                .child(mid.to_string()),
+        )
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .opacity(0.)
+                .group_hover(CARD, |s| s.opacity(1.))
+                .child(hint.to_string()),
+        );
+    div()
+        .flex()
+        .justify_between()
+        .gap(space::S)
+        .text_size(text::MICRO)
+        .text_color(t.faint)
+        .whitespace_nowrap()
+        .child(left.to_string())
+        .child(swap)
+        .child(right.to_string())
+}
+
 pub fn kv(label: &str, value: &str) -> Div {
     div()
         .flex()

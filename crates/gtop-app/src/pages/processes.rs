@@ -20,7 +20,7 @@ use crate::widgets::color;
 
 pub const SHOWN: usize = 60;
 /// Column widths after the name: CPU, dots, memory, age, actions.
-const COLS: [f32; 5] = [56., 84., 72., 40., 96.];
+pub const COLS: [f32; 5] = [56., 84., 72., 40., 96.];
 
 #[derive(Clone, Copy, PartialEq, Default)]
 pub enum Sort {
