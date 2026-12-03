@@ -401,8 +401,8 @@ mod worker {
 
             let build = asset_name("9.0.0").unwrap();
             let archive = install::tests::tar_gz(&[
-                ("holtty-9.0.0/holtty-app", b"new app".as_slice()),
-                ("holtty-9.0.0/holtty", b"new cli".as_slice()),
+                ("holtty-9.0.0/bin/holtty-app", b"new app".as_slice()),
+                ("holtty-9.0.0/bin/holtty", b"new cli".as_slice()),
             ]);
             let sums = format!("{:x}  {build}\n", Sha256::digest(&archive));
             let server = TcpListener::bind("127.0.0.1:0").unwrap();

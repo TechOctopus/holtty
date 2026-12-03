@@ -1,0 +1,162 @@
+# Building, checking, installing and packaging Holtty, with Task (https://taskfile.dev).
+# `task` lists everything; `task run` starts the app.
+version: "3"
+
+vars:
+  # Cargo.toml's version; the Release workflow sets it from the tag.
+  VERSION:
+    sh: sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml
+  BIN: target/release
+  # Where `task install` puts Holtty on Linux.
+  PREFIX: '{{.PREFIX | default (print .HOME "/.local")}}'
+
+tasks:
+  default:
+    silent: true
+    cmds:
+      - task --list
+
+  run:
+    desc: Run the desktop app
+    cmds:
+      - cargo run -p holtty-app --release {{.CLI_ARGS}}
+
+  cli:
+    desc: Print every reading once (`task cli -- --json` for JSON)
+    cmds:
+      - cargo run -p holtty-cli -- {{.CLI_ARGS}}
+
+  build:
+    desc: Build the app and the holtty command into target/release (UPDATER=1 adds the updater, as releases have it)
+    cmds:
+      - cargo build --release -p holtty-app -p holtty-cli {{if .UPDATER}}--features holtty-app/self-update{{end}}
+
+  test:
+    desc: Run every test, the updater's included
+    cmds:
+      - cargo test --workspace
+      - cargo test -p holtty-app --release --features self-update
+
+  lint:
+    desc: Check formatting and lints, as CI does
+    cmds:
+      - cargo fmt --all --check
+      - cargo clippy --workspace --all-targets -- -D warnings
+      - cargo clippy -p holtty-app --all-targets --features self-update -- -D warnings
+
+  fmt:
+    desc: Format the code
+    cmds:
+      - cargo fmt --all
+
+  icon:
+    desc: Redraw the icon from assets/icon/generate.py and render every size (needs rsvg-convert and ImageMagick)
+    cmds:
+      - python3 assets/icon/generate.py
+
+  install:
+    desc: Build Holtty and install it for you on Linux, in ~/.local (or PREFIX=…), with its menu entry and icons
+    platforms: [linux]
+    cmds:
+      - task: build
+      - task: lay-out
+        vars: { DEST: "{{.PREFIX}}" }
+      # Let the menu show the new entry and icons now rather than at the next login.
+      - cmd: update-desktop-database -q "{{.PREFIX}}/share/applications"
+        ignore_error: true
+      - cmd: gtk-update-icon-cache -q "{{.PREFIX}}/share/icons/hicolor" 2>/dev/null
+        ignore_error: true
+      - echo "Installed Holtty in {{.PREFIX}}. Open it from the menu, or run holtty-app."
+
+  uninstall:
+    desc: Remove what `task install` put in ~/.local (or PREFIX=…)
+    platforms: [linux]
+    cmds:
+      - rm -f "{{.PREFIX}}/bin/holtty-app" "{{.PREFIX}}/bin/holtty" "{{.PREFIX}}/share/applications/holtty.desktop"
+      - rm -f "{{.PREFIX}}"/share/icons/hicolor/*/apps/holtty.png "{{.PREFIX}}/share/icons/hicolor/scalable/apps/holtty.svg"
+      - rm -rf "{{.PREFIX}}/share/doc/holtty"
+
+  bundle:
+    desc: Make target/release/Holtty.app from the built binaries on macOS (run `task build` first)
+    platforms: [darwin]
+    vars:
+      APP_BIN: '{{.APP_BIN | default (print .BIN "/holtty-app")}}'
+      CLI_BIN: '{{.CLI_BIN | default (print .BIN "/holtty")}}'
+      OUT: '{{.OUT | default .BIN}}'
+      APP: "{{.OUT}}/Holtty.app"
+      ICONSET: "{{.OUT}}/Holtty.iconset"
+    cmds:
+      - rm -rf "{{.APP}}" "{{.ICONSET}}"
+      - mkdir -p "{{.APP}}/Contents/MacOS" "{{.APP}}/Contents/Resources" "{{.ICONSET}}"
+      - cp "{{.APP_BIN}}" "{{.APP}}/Contents/MacOS/holtty-app"
+      # The `holtty` command goes inside the app.
+      - cp "{{.CLI_BIN}}" "{{.APP}}/Contents/MacOS/holtty"
+      - sed "s/@VERSION@/{{.VERSION}}/g" packaging/macos/Info.plist > "{{.APP}}/Contents/Info.plist"
+      # assets/icon/macos holds every size iconutil wants, named as it wants them but for the prefix.
+      - for png in assets/icon/macos/*.png; do cp "$png" "{{.ICONSET}}/icon_$(basename "$png")"; done
+      - iconutil -c icns "{{.ICONSET}}" -o "{{.APP}}/Contents/Resources/Holtty.icns"
+      - rm -rf "{{.ICONSET}}"
+      # Ad-hoc signed, which Apple silicon needs to run it at all. A Developer ID signature and notarization
+      # would also spare people Gatekeeper's warning on first open.
+      - codesign --force --sign - "{{.APP}}/Contents/MacOS/holtty"
+      - codesign --force --sign - "{{.APP}}"
+
+  package:
+    desc: Build this platform's release archive into dist/, as the Release workflow publishes it
+    cmds:
+      - rm -rf dist
+      - task: package-{{OS}}
+
+  package-linux:
+    internal: true
+    vars:
+      NAME: holtty-{{.VERSION}}-linux-{{ARCH | replace "amd64" "x86_64" | replace "arm64" "aarch64"}}
+    cmds:
+      - task: build
+        vars: { UPDATER: "1" }
+      # Laid out like ~/.local, so `tar -xzf … -C ~/.local --strip-components=1` installs it.
+      - task: lay-out
+        vars: { DEST: "dist/{{.NAME}}" }
+      - tar -C dist -czf "dist/{{.NAME}}.tar.gz" "{{.NAME}}"
+
+  package-darwin:
+    internal: true
+    vars:
+      NAME: holtty-{{.VERSION}}-macos-universal
+    cmds:
+      # One app for Apple silicon and Intel.
+      - for: [aarch64-apple-darwin, x86_64-apple-darwin]
+        cmd: cargo build --release --target {{.ITEM}} -p holtty-app -p holtty-cli --features holtty-app/self-update
+      - mkdir -p dist/universal
+      - for: [holtty-app, holtty]
+        cmd: >-
+          lipo -create -output dist/universal/{{.ITEM}}
+          target/aarch64-apple-darwin/release/{{.ITEM}} target/x86_64-apple-darwin/release/{{.ITEM}}
+      - task: bundle
+        vars: { APP_BIN: dist/universal/holtty-app, CLI_BIN: dist/universal/holtty, OUT: dist }
+      - ditto -c -k --norsrc --keepParent dist/Holtty.app "dist/{{.NAME}}.zip"
+
+  package-windows:
+    internal: true
+    vars:
+      NAME: holtty-{{.VERSION}}-windows-x86_64
+    cmds:
+      - task: build
+        vars: { UPDATER: "1" }
+      - mkdir -p "dist/{{.NAME}}"
+      - cp {{.BIN}}/holtty-app.exe {{.BIN}}/holtty.exe README.md LICENSE "dist/{{.NAME}}/"
+      - powershell -NoProfile -Command "Compress-Archive -Path 'dist/{{.NAME}}/*' -DestinationPath 'dist/{{.NAME}}.zip'"
+
+  # The app, the command, the menu entry, the icons and the docs under DEST, laid out like a prefix (~/.local).
+  lay-out:
+    internal: true
+    platforms: [linux]
+    cmds:
+      - install -Dm755 {{.BIN}}/holtty-app "{{.DEST}}/bin/holtty-app"
+      - install -Dm755 {{.BIN}}/holtty "{{.DEST}}/bin/holtty"
+      - install -Dm644 packaging/linux/holtty.desktop "{{.DEST}}/share/applications/holtty.desktop"
+      - install -Dm644 assets/icon.svg "{{.DEST}}/share/icons/hicolor/scalable/apps/holtty.svg"
+      - >-
+        for png in assets/icon/png/*.png; do size=$(basename "$png" .png);
+        install -Dm644 "$png" "{{.DEST}}/share/icons/hicolor/${size}x${size}/apps/holtty.png"; done
+      - install -Dm644 README.md LICENSE -t "{{.DEST}}/share/doc/holtty"

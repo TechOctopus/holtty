@@ -32,11 +32,17 @@ itself costs: frames per second, time per frame, and its own CPU, memory and thr
 
 ## Run
 
+The everyday commands are in the [Taskfile](Taskfile.yml), for [Task](https://taskfile.dev) (`brew install
+go-task`, `winget install Task.Task`, or see [its install page](https://taskfile.dev/installation/)); `task`
+lists them all.
+
 ```bash
-cargo run -p holtty-app --release        # desktop app
-cargo run -p holtty-cli                  # print every reading once
-cargo run -p holtty-cli -- --json        # the same as JSON
+task run                 # desktop app
+task cli                 # print every reading once
+task cli -- --json       # the same as JSON
 ```
+
+Without Task, `cargo run -p holtty-app --release` and `cargo run -p holtty-cli` do the same.
 
 ```
 $ holtty
@@ -73,8 +79,9 @@ Every [release](https://github.com/TechOctopus/holtty/releases) has builds for e
 - **macOS** (Apple silicon and Intel): `holtty-<version>-macos-universal.zip`. Unzip it and move Holtty.app to
   Applications. It is not notarized yet, so the first time, right-click it and choose Open. The `holtty`
   command is inside: `ln -s /Applications/Holtty.app/Contents/MacOS/holtty /usr/local/bin/holtty`.
-- **Linux** (x86_64): `holtty-<version>-linux-x86_64.tar.gz`. Unpack it and run `./install.sh`, which puts
-  the app and the `holtty` command in `~/.local/bin`, with a menu entry and icons.
+- **Linux** (x86_64): `holtty-<version>-linux-x86_64.tar.gz`, laid out like `~/.local`, so this installs the
+  app and the `holtty` command in `~/.local/bin`, with a menu entry and icons:
+  `tar -xzf holtty-*-linux-x86_64.tar.gz -C ~/.local --strip-components=1`
 - **Windows** (x86_64): `holtty-<version>-windows-x86_64.zip`, with `holtty-app.exe` and `holtty.exe`.
 
 `SHA256SUMS` in each release lists the checksums of its builds.
@@ -86,23 +93,26 @@ looks for a new release, and when there is one the title bar offers "Update to 0
 until you click it: then Holtty downloads the new version, checks it against `SHA256SUMS` and puts it in
 place, and it starts the next time Holtty opens, or at once with "Restart to update". The ⓘ button in the
 title bar (Holtty › Check for Updates… on macOS) opens the About page, where you can look for an update
-now. Holtty updates itself where it can write to its own folder: Applications on macOS, `~/.local/bin` from
-`install.sh`, any folder you own on Windows.
+now. Holtty updates itself where it can write to its own folder: Applications on macOS, `~/.local/bin` on
+Linux, any folder you own on Windows.
 
 A build from source does not look for updates: the updater is the `self-update` feature, which releases
 turn on (`cargo run -p holtty-app --release --features self-update` to try it).
 
 ### Install a build from source
 
-- **macOS:** `packaging/macos/bundle.sh target/release/holtty-app target/release/holtty 0.1.0 target/release`
-  makes `target/release/Holtty.app` after `cargo build --release -p holtty-app -p holtty-cli`.
-- **Linux:** `packaging/linux/install.sh` after the same build.
-- **Windows:** the icon is built into `holtty-app.exe`.
+- **macOS:** `task build bundle` makes `target/release/Holtty.app`.
+- **Linux:** `task install` builds Holtty and installs it in `~/.local` (`PREFIX=…` for elsewhere), with
+  the menu entry and icons; `task uninstall` removes it.
+- **Windows:** `task build`; the icon is built into `holtty-app.exe`.
+
+`task package` builds this platform's release archive into `dist/`, as the Release workflow does.
 
 ## Releasing
 
 Push a version tag and the [Release workflow](.github/workflows/release.yml) builds every platform and
-publishes them with their checksums and generated notes:
+publishes them with their checksums and generated notes (run it by hand from the Actions tab to only build
+them):
 
 ```bash
 git tag v0.2.0
@@ -123,13 +133,14 @@ assets/
   icon.svg       the icon; icon/generate.py draws it and renders every size from it
   icon/          PNGs for Linux, macos/ for the macOS app, holtty.ico for Windows
 packaging/
-  linux/         install.sh and the menu entry
-  macos/         bundle.sh and Info.plist, which make Holtty.app
+  linux/         the menu entry
+  macos/         Info.plist for Holtty.app
 third_party/xattr/   a one-line patch for a gpui dependency
+Taskfile.yml         build, check, install and package (`task` lists it all)
 ```
 
 The icon is a dot-matrix graph like the app's. To change it, edit `assets/icon/generate.py` and run
-`python3 assets/icon/generate.py`; with `rsvg-convert` (librsvg) and ImageMagick installed it also redraws
+`task icon`; with `rsvg-convert` (librsvg) and ImageMagick installed it also redraws
 the PNGs and the `.ico`.
 
 The app and `holtty` only show what `holtty-core` gives them, so they always agree. Most readings come from
@@ -138,8 +149,8 @@ temperatures, NVIDIA through NVML, AMD and Raspberry Pi GPUs, fans, the memory s
 cannot report is shown as "—", never guessed.
 
 ```bash
-cargo test --workspace
-cargo clippy --workspace --all-targets
+task test
+task lint
 ```
 
 CI tests and builds everything on Linux, macOS and Windows.
