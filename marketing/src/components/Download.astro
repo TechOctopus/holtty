@@ -2,7 +2,7 @@
 import InstallCommand from "@/components/InstallCommand.astro";
 import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
-import { PLATFORMS, SYSTEMS } from "@/lib/platform";
+import { PLATFORMS, SYSTEMS, type Platform } from "@/lib/platform";
 import type { Release } from "@/lib/release";
 
 interface Props {
@@ -11,9 +11,9 @@ interface Props {
 const { release } = Astro.props;
 
 /** The file a link downloads, or the build's usual name when the link opens a release page. */
-const fileName = (url: string, suffix: string) => {
+const fileName = (url: string, p: Platform) => {
   const last = url.split("/").pop() ?? "";
-  return last.endsWith(suffix) ? last : `holtty-${suffix}`;
+  return last.endsWith(p.suffix) || last === p.name ? last : `holtty-${p.suffix}`;
 };
 ---
 
@@ -36,7 +36,7 @@ const fileName = (url: string, suffix: string) => {
             <>
               <InstallCommand />
               <a class="dl-file mt-1 text-center text-[12.5px] text-faint underline-offset-4 hover:underline" href={release.downloads[os]}>
-                Or download <code class="font-mono text-[11.5px]">{fileName(release.downloads[os], p.suffix)}</code>
+                Or download <code class="font-mono text-[11.5px]">{fileName(release.downloads[os], p)}</code>
               </a>
             </>
           ) : (
@@ -47,7 +47,7 @@ const fileName = (url: string, suffix: string) => {
                 </svg>
                 Download for {p.label}
               </a>
-              <code class="dl-file mt-1 text-center font-mono text-[11.5px] text-faint">{fileName(release.downloads[os], p.suffix)}</code>
+              <code class="dl-file mt-1 text-center font-mono text-[11.5px] text-faint">{fileName(release.downloads[os], p)}</code>
               {p.alt && release.alts[os] && (
                 <a class="dl-file text-center text-[12.5px] text-faint underline-offset-4 hover:underline" href={release.alts[os]}>
                   {p.alt.label}

@@ -44,9 +44,11 @@ export async function latestRelease(): Promise<Release> {
     }
     if (!res.ok) throw new Error(`GitHub answered ${res.status}`);
     const release = (await res.json()) as GitHubRelease;
-    const find = (suffix: string) => {
-      // The versioned file, so its name says what you get; the copy without the version is the fallback.
+    const find = (suffix: string, name?: string) => {
+      // The file under its plain name if it has one (Holtty.exe), else the versioned file, so its name says
+      // what you get; the copy without the version is the fallback.
       const asset =
+        (name ? release.assets.find((a) => a.name === name) : undefined) ??
         release.assets.find((a) => a.name !== `holtty-${suffix}` && a.name.endsWith(`-${suffix}`)) ??
         release.assets.find((a) => a.name === `holtty-${suffix}`);
       return asset?.browser_download_url ?? release.html_url;
@@ -54,7 +56,7 @@ export async function latestRelease(): Promise<Release> {
     return {
       version: release.tag_name.replace(/^v/, ""),
       url: release.html_url,
-      downloads: each((os) => find(PLATFORMS[os].suffix)),
+      downloads: each((os) => find(PLATFORMS[os].suffix, PLATFORMS[os].name)),
       alts: each((os) => (altSuffix(os) ? find(altSuffix(os)!) : null)),
     };
   } catch (error) {

@@ -495,6 +495,8 @@ mod install {
 
     /// Remove what an earlier update left aside: the old binaries on Windows, the old bundle on macOS.
     pub fn cleanup(exe: &Path) {
+        // The running app's own name, which differs from BINARY for the portable Windows app (Holtty.exe).
+        let _ = fs::remove_file(exe.with_extension("old"));
         for name in [BINARY, CLI] {
             if let Some(dir) = exe.parent() {
                 let _ = fs::remove_file(dir.join(name).with_extension("old"));

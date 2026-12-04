@@ -93,8 +93,9 @@ Every [release](https://github.com/TechOctopus/holtty/releases) has builds for e
   [marketing/public/install.sh](marketing/public/install.sh). By hand: `holtty-<version>-linux-x86_64.tar.gz`
   is laid out like `~/.local`, so `tar -xzf holtty-*-linux-x86_64.tar.gz -C ~/.local --strip-components=1`
   does the same.
-- **Windows** (x86_64): `holtty-<version>-windows-x86_64.exe` is the portable app: nothing to install, it runs
-  from wherever you save it. `holtty-<version>-windows-x86_64.zip` has it with `holtty.exe`, the command.
+- **Windows** (x86_64): `Holtty.exe` is the portable app: nothing to install, it runs from wherever you save
+  it (`holtty-<version>-windows-x86_64.exe` is the same file). `holtty-<version>-windows-x86_64.zip` has it
+  with `holtty.exe`, the command.
 
 `SHA256SUMS` in each release lists the checksums of its builds.
 

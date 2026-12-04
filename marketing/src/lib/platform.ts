@@ -8,6 +8,8 @@ export interface Platform {
   arch: string;
   /** The release file the download button gets: holtty-<version>-<suffix>. */
   suffix: string;
+  /** A copy of that file under a plain name, which the button gets instead when the release has it. */
+  name?: string;
   note: string;
   /** A second file, offered as a link under the button. */
   alt?: { suffix: string; label: string };
@@ -24,6 +26,8 @@ export const PLATFORMS: Record<OS, Platform> = {
     label: "Windows",
     arch: "x86_64",
     suffix: "windows-x86_64.exe",
+    // Saved as Holtty.exe, the portable app is named like the app wherever it is kept.
+    name: "Holtty.exe",
     note: "Portable: nothing to install. Save it anywhere and run it, and it updates itself where it is. If Windows warns about an unknown publisher, choose More info, then Run anyway.",
     alt: { suffix: "windows-x86_64.zip", label: "Or the .zip, with the holtty command" },
   },
