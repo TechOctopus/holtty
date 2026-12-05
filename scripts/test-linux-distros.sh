@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Build the Linux release archive on Rocky 9 (glibc 2.34 — oldest glibc image in testbox, matching
-# RHEL/Rocky/Alma 9; GitHub Actions release.yml builds on Debian 11 / glibc 2.31) and verify it
-# across Linux distributions via testbox.
+# Build the Linux release archive on Rocky 9 (glibc 2.34, matching .github/workflows/release.yml's
+# AlmaLinux 9 container) and verify it across Linux distributions via testbox.
 #
 # Usage:
 #   scripts/test-linux-distros.sh [DISTRO ...]

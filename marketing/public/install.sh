@@ -31,7 +31,7 @@ main() {
 
   [ "$(uname -s)" = "Linux" ] || fail "this script installs the Linux build. For macOS and Windows, see https://holtty.davydautech.org/#download"
   if command -v ldd > /dev/null 2>&1 && ldd --version 2>&1 | grep -qi musl; then
-    fail "prebuilt Linux releases require glibc 2.31+ (musl/Alpine is not supported by prebuilt binaries). You can build the CLI from source: cargo install --git https://github.com/$REPO holtty-cli"
+    fail "prebuilt Linux releases require glibc 2.34+ (musl/Alpine is not supported by prebuilt binaries). You can build the CLI from source: cargo install --git https://github.com/$REPO holtty-cli"
   fi
   case "$(uname -m)" in
     x86_64 | amd64) platform="linux-x86_64" ;;

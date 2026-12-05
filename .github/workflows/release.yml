@@ -22,9 +22,10 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          # Debian 11's glibc 2.31 lets the Linux build run on RHEL/Rocky/Alma 9 (2.34), Ubuntu 20.04+ and Debian 11+.
+          # AlmaLinux 9's glibc 2.34 (supported through 2032) lets the Linux build run on RHEL/Rocky/Alma 9,
+          # Ubuntu 22.04+, Debian 12+, Fedora, Arch, and openSUSE.
           - os: ubuntu-latest
-            container: buildpack-deps:bullseye
+            container: almalinux:9
             platform: linux-x86_64
           - os: macos-latest
             platform: macos-universal
@@ -48,6 +49,15 @@ jobs:
           fi
           sed -i.bak "s/^version = \".*\"/version = \"$version\"/" Cargo.toml && rm Cargo.toml.bak
 
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          dnf install -y dnf-plugins-core epel-release
+          dnf config-manager --set-enabled crb
+          dnf install -y gcc gcc-c++ make clang pkgconf-pkg-config ca-certificates git tar gzip \
+            libxkbcommon-devel libxkbcommon-x11-devel wayland-devel vulkan-headers vulkan-loader-devel \
+            libxcb-devel libX11-devel fontconfig-devel freetype-devel openssl-devel libzstd-devel
+
       - name: Ensure rustup
         if: runner.os == 'Linux'
         run: |
@@ -64,15 +74,6 @@ jobs:
         with:
           version: 3.x
           repo-token: ${{ github.token }}
-
-      - name: Linux build dependencies
-        if: runner.os == 'Linux'
-        run: |
-          SUDO=""
-          command -v sudo >/dev/null && SUDO=sudo
-          $SUDO apt-get update
-          $SUDO apt-get install -y clang libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
-            libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev libssl-dev libzstd-dev
 
       - name: Build
         run: task package
