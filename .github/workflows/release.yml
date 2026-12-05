@@ -22,14 +22,16 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          # Ubuntu 22.04's older glibc lets the Linux build run on older distributions too.
-          - os: ubuntu-22.04
+          # Debian 11's glibc 2.31 lets the Linux build run on RHEL/Rocky/Alma 9 (2.34), Ubuntu 20.04+ and Debian 11+.
+          - os: ubuntu-latest
+            container: buildpack-deps:bullseye
             platform: linux-x86_64
           - os: macos-latest
             platform: macos-universal
           - os: windows-latest
             platform: windows-x86_64
     runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
     defaults:
       run:
         shell: bash
@@ -46,6 +48,14 @@ jobs:
           fi
           sed -i.bak "s/^version = \".*\"/version = \"$version\"/" Cargo.toml && rm Cargo.toml.bak
 
+      - name: Ensure rustup
+        if: runner.os == 'Linux'
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
@@ -58,8 +68,10 @@ jobs:
       - name: Linux build dependencies
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y clang libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+          SUDO=""
+          command -v sudo >/dev/null && SUDO=sudo
+          $SUDO apt-get update
+          $SUDO apt-get install -y clang libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
             libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev libssl-dev libzstd-dev
 
       - name: Build

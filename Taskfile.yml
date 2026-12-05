@@ -37,6 +37,18 @@ tasks:
       - cargo test --workspace
       - cargo test -p holtty-app --release --features self-update
 
+  test-windows:
+    desc: Cross-build Windows .exe binaries (cargo-xwin) and test them locally under Wine64 via testbox
+    platforms: [linux]
+    cmds:
+      - bash scripts/test-windows.sh {{.CLI_ARGS}}
+
+  test-linux-distros:
+    desc: Build the glibc-2.34 Linux release archive (Rocky 9) and verify it across Linux distros via testbox
+    platforms: [linux]
+    cmds:
+      - bash scripts/test-linux-distros.sh {{.CLI_ARGS}}
+
   lint:
     desc: Check formatting and lints, as CI does
     cmds:

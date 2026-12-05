@@ -273,22 +273,25 @@ pub fn dots(part: f64, whole: f64, tone: Rgb, pitch: f32) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds: Bounds<Pixels>, _, window: &mut Window, _| {
-            let cy = f32::from(bounds.size.height) / 2.0;
-            for i in 0..N {
-                let (c, r, a) = if i + 1 == lit {
-                    (crate::dots::spark(tone), 1.9, 1.0)
-                } else if i < lit {
-                    (tone, 1.8, 1.0)
-                } else {
-                    (unlit, 1.1, 0.14 * gain)
-                };
-                let cx = (i as f32 + 0.5) * pitch;
-                let o = point(bounds.origin.x + px(cx - r), bounds.origin.y + px(cy - r));
-                window.paint_quad(
-                    fill(Bounds::new(o, size(px(2. * r), px(2. * r))), alpha(c, a))
-                        .corner_radii(px(r)),
-                );
-            }
+            // One draw order for all of it: see `dots::paint`.
+            window.paint_layer(bounds, |window| {
+                let cy = f32::from(bounds.size.height) / 2.0;
+                for i in 0..N {
+                    let (c, r, a) = if i + 1 == lit {
+                        (crate::dots::spark(tone), 1.9, 1.0)
+                    } else if i < lit {
+                        (tone, 1.8, 1.0)
+                    } else {
+                        (unlit, 1.1, 0.14 * gain)
+                    };
+                    let cx = (i as f32 + 0.5) * pitch;
+                    let o = point(bounds.origin.x + px(cx - r), bounds.origin.y + px(cy - r));
+                    window.paint_quad(
+                        fill(Bounds::new(o, size(px(2. * r), px(2. * r))), alpha(c, a))
+                            .corner_radii(px(r)),
+                    );
+                }
+            });
         },
     )
     .w(px(N as f32 * pitch))

@@ -201,29 +201,32 @@ fn history(values: &VecDeque<u32>, target: u32) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds: Bounds<Pixels>, _, window: &mut Window, _| {
-            let pitch = f32::from(bounds.size.width) / SECONDS as f32;
-            let r = (pitch * 0.24).clamp(1.0, 2.0);
-            let skip = SECONDS - values.len();
-            for col in 0..SECONDS {
-                let v = col.checked_sub(skip).map(|i| values[i]);
-                let lit = v.map_or(0, |v| {
-                    ((v as f32 / target as f32).min(1.0) * ROWS as f32).ceil() as usize
-                });
-                for row in 0..ROWS {
-                    let (c, a) = if row < lit {
-                        (ramp::at(ramp::DOWN, row as f32 / ROWS as f32), 0.9)
-                    } else {
-                        (unlit, 0.08 * gain)
-                    };
-                    let cx = col as f32 * pitch + pitch / 2.0;
-                    let cy = f32::from(bounds.size.height) - (row as f32 + 0.5) * pitch;
-                    let o = point(bounds.origin.x + px(cx - r), bounds.origin.y + px(cy - r));
-                    window.paint_quad(
-                        fill(Bounds::new(o, size(px(2. * r), px(2. * r))), alpha(c, a))
-                            .corner_radii(px(r)),
-                    );
+            // One draw order for all of it: see `dots::paint`.
+            window.paint_layer(bounds, |window| {
+                let pitch = f32::from(bounds.size.width) / SECONDS as f32;
+                let r = (pitch * 0.24).clamp(1.0, 2.0);
+                let skip = SECONDS - values.len();
+                for col in 0..SECONDS {
+                    let v = col.checked_sub(skip).map(|i| values[i]);
+                    let lit = v.map_or(0, |v| {
+                        ((v as f32 / target as f32).min(1.0) * ROWS as f32).ceil() as usize
+                    });
+                    for row in 0..ROWS {
+                        let (c, a) = if row < lit {
+                            (ramp::at(ramp::DOWN, row as f32 / ROWS as f32), 0.9)
+                        } else {
+                            (unlit, 0.08 * gain)
+                        };
+                        let cx = col as f32 * pitch + pitch / 2.0;
+                        let cy = f32::from(bounds.size.height) - (row as f32 + 0.5) * pitch;
+                        let o = point(bounds.origin.x + px(cx - r), bounds.origin.y + px(cy - r));
+                        window.paint_quad(
+                            fill(Bounds::new(o, size(px(2. * r), px(2. * r))), alpha(c, a))
+                                .corner_radii(px(r)),
+                        );
+                    }
                 }
-            }
+            });
         },
     )
     .w_full()

@@ -3,11 +3,8 @@
 
 use std::collections::HashMap;
 
-use nvml_wrapper::Nvml;
-use nvml_wrapper::enums::device::UsedGpuMemory;
-use nvml_wrapper::error::NvmlError;
-
 use super::GpuUse;
+use crate::nvml::{Error as NvmlError, Nvml};
 use crate::platform;
 
 #[derive(Default)]
@@ -24,21 +21,18 @@ impl Nvidia {
         if platform::nvidia_sleeping() {
             return Some(Vec::new());
         }
-        let nvml = self
-            .nvml
-            .get_or_insert_with(|| Nvml::init().ok())
-            .as_ref()?;
-        let count = nvml.device_count().ok()?;
+        let nvml = self.nvml.get_or_insert_with(Nvml::init).as_ref()?;
+        let count = nvml.device_count()?;
         self.seen.resize(count as usize, 0);
         let mut out = Vec::new();
         for i in 0..count {
-            let Ok(device) = nvml.device_by_index(i) else {
+            let Some(device) = nvml.device_by_index(i) else {
                 continue;
             };
             let name = device
                 .name()
                 .map(|n| n.trim_start_matches("NVIDIA ").to_string())
-                .unwrap_or_else(|_| "NVIDIA".into());
+                .unwrap_or_else(|| "NVIDIA".into());
             // pid → (memory, usage samples).
             let mut procs: HashMap<u32, (Option<u64>, Vec<u32>)> = HashMap::new();
             let running = device
@@ -47,13 +41,9 @@ impl Nvidia {
                 .chain(device.running_compute_processes())
                 .flatten();
             for p in running {
-                let memory = match p.used_gpu_memory {
-                    UsedGpuMemory::Used(b) => Some(b),
-                    UsedGpuMemory::Unavailable => None,
-                };
                 let e = procs.entry(p.pid).or_default();
                 // A process listed as both graphics and compute is counted once.
-                e.0 = e.0.max(memory);
+                e.0 = e.0.max(p.used_gpu_memory);
             }
             let seen = &mut self.seen[i as usize];
             // The driver answers "not found" when no process used the GPU since `seen`.

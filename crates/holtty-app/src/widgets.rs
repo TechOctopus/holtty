@@ -198,24 +198,27 @@ pub fn meter(percent: Option<f64>, stops: Ramp, height: f32) -> impl IntoElement
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
-            let w = f32::from(bounds.size.width);
-            let n = (w / 4.0).floor().max(1.0) as usize;
-            let lit = percent.map_or(0, |p| {
-                ((p.clamp(0.0, 100.0) / 100.0) * n as f64).round() as usize
+            // One draw order for all of it: see `dots::paint`.
+            window.paint_layer(bounds, |window| {
+                let w = f32::from(bounds.size.width);
+                let n = (w / 4.0).floor().max(1.0) as usize;
+                let lit = percent.map_or(0, |p| {
+                    ((p.clamp(0.0, 100.0) / 100.0) * n as f64).round() as usize
+                });
+                let top = stops[stops.len() - 1].0;
+                for i in 0..n {
+                    let c = if i < lit {
+                        color(ramp::at(stops, ((i as f32 + 0.5) / n as f32) * top))
+                    } else {
+                        track
+                    };
+                    let origin = point(bounds.origin.x + px(i as f32 * 4.0), bounds.origin.y);
+                    window.paint_quad(
+                        fill(gpui::Bounds::new(origin, size(px(3.), px(height))), c)
+                            .corner_radii(px(0.5)),
+                    );
+                }
             });
-            let top = stops[stops.len() - 1].0;
-            for i in 0..n {
-                let c = if i < lit {
-                    color(ramp::at(stops, ((i as f32 + 0.5) / n as f32) * top))
-                } else {
-                    track
-                };
-                let origin = point(bounds.origin.x + px(i as f32 * 4.0), bounds.origin.y);
-                window.paint_quad(
-                    fill(gpui::Bounds::new(origin, size(px(3.), px(height))), c)
-                        .corner_radii(px(0.5)),
-                );
-            }
         },
     )
     .h(px(height))

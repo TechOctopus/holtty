@@ -1,13 +1,15 @@
 //! Reads the machine. Works the same on macOS, Linux and Windows; what a platform cannot report is `None`
 //! (or empty), never a guess.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
+#[cfg(not(target_os = "linux"))]
+use sysinfo::Gpus;
 use sysinfo::{
-    Components, CpuRefreshKind, DiskRefreshKind, Disks, Gpus, MemoryRefreshKind, Networks,
-    RefreshKind, System,
+    Components, CpuRefreshKind, DiskRefreshKind, Disks, MemoryRefreshKind, Networks, RefreshKind,
+    System,
 };
 
 use crate::format;
@@ -206,48 +208,71 @@ pub struct Sampler {
     networks: Option<Networks>,
     disks: Option<Disks>,
     components: Option<Components>,
+    #[cfg(not(target_os = "linux"))]
     gpus: Option<Gpus>,
+    /// The cards in /sys/class/drm, listed again once a minute.
+    #[cfg(target_os = "linux")]
+    drm: Option<Vec<platform::DrmGpu>>,
     soc_gpu: platform::SocGpu,
     thermal: platform::Thermal,
     #[cfg(all(feature = "nvidia", any(target_os = "linux", target_os = "windows")))]
     /// Loaded on first use; `Some(None)` once loading failed, so it is not retried every second.
-    nvml: Option<Option<nvml_wrapper::Nvml>>,
+    nvml: Option<Option<crate::nvml::Nvml>>,
+    /// Static host/CPU facts read once at startup instead of re-reading /etc/os-release and /proc/cpuinfo every second.
+    host_name: Option<String>,
+    os_version: Option<String>,
+    physical_cores: Option<usize>,
+    core_split: Option<(usize, usize)>,
+    home: PathBuf,
     last: Option<Instant>,
     count: u64,
 }
 
 impl Sampler {
     pub fn new() -> Result<Self, sysinfo::Error> {
+        // The first CPU and network readings come first: the next sample measures from them.
         let sys = System::new_with_specifics(
             RefreshKind::nothing()
                 .with_cpu(CpuRefreshKind::nothing().with_usage().with_frequency())
                 .with_memory(MemoryRefreshKind::everything()),
         )?;
-        let mut sampler = Sampler {
+        let networks = Networks::new_with_refreshed_list().ok();
+        let last = Some(Instant::now());
+        Ok(Sampler {
             sys,
-            networks: Networks::new_with_refreshed_list().ok(),
+            networks,
             disks: Disks::new_with_refreshed_list_specifics(
                 DiskRefreshKind::nothing().with_storage(),
             )
             .ok(),
             components: Components::new_with_refreshed_list().ok(),
             // Listed on the first sample, so a sleeping GPU is not woken here.
+            #[cfg(not(target_os = "linux"))]
             gpus: Gpus::new().ok(),
+            #[cfg(target_os = "linux")]
+            drm: None,
             soc_gpu: platform::SocGpu::new(),
             thermal: platform::Thermal::new(),
             #[cfg(all(feature = "nvidia", any(target_os = "linux", target_os = "windows")))]
             nvml: None,
-            last: Some(Instant::now()),
+            host_name: System::host_name().ok(),
+            os_version: System::long_os_version().ok(),
+            physical_cores: System::physical_core_count().ok(),
+            core_split: platform::core_split(),
+            home: std::env::home_dir().unwrap_or_else(|| Path::new("/").to_path_buf()),
+            last,
             count: 0,
-        };
-        sampler.sys.refresh_cpu_usage();
-        Ok(sampler)
+        })
     }
 
     /// CPU usage is a difference between two readings; call this once before the first [`Self::sample`]
-    /// when there is no time to wait for the next tick (one-shot output).
+    /// when there is no time to wait for the next tick (one-shot output). The GPUs are looked up meanwhile,
+    /// so loading their drivers costs no extra time.
     pub fn warm_up(&mut self) {
-        std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL.max(Duration::from_millis(250)));
+        let wait = sysinfo::MINIMUM_CPU_UPDATE_INTERVAL.max(Duration::from_millis(250));
+        let since = self.last.unwrap_or_else(Instant::now);
+        self.gpus();
+        std::thread::sleep(wait.saturating_sub(since.elapsed()));
     }
 
     pub fn sample(&mut self) -> Snapshot {
@@ -281,8 +306,8 @@ impl Sampler {
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis() as u64),
             host: Host {
-                name: System::host_name().ok(),
-                os: System::long_os_version().ok(),
+                name: self.host_name.clone(),
+                os: self.os_version.clone(),
                 uptime_secs: System::uptime().unwrap_or(0),
             },
             cpu,
@@ -308,8 +333,8 @@ impl Sampler {
                 .map(|c| format::cpu_model(c.brand()))
                 .unwrap_or_default(),
             threads: cpus.len(),
-            physical_cores: System::physical_core_count().ok(),
-            core_split: platform::core_split(),
+            physical_cores: self.physical_cores,
+            core_split: self.core_split,
             mhz,
             usage: self.sys.global_cpu_usage(),
             per_core: cpus.iter().map(|c| c.usage()).collect(),
@@ -341,9 +366,6 @@ impl Sampler {
     }
 
     fn gpus(&mut self) -> (Option<Gpu>, Vec<Gpu>) {
-        let Some(gpus) = self.gpus.as_mut() else {
-            return (None, Vec::new());
-        };
         // Querying a runtime-suspended NVIDIA GPU wakes it (and drains a laptop battery); report it asleep.
         if platform::nvidia_sleeping() {
             return (
@@ -359,6 +381,109 @@ impl Sampler {
                 Vec::new(),
             );
         }
+        let mut list = self.gpu_list();
+        // A GPU sysinfo does not list (the Raspberry Pi's).
+        if list.is_empty() {
+            list.extend(self.soc_gpu.read());
+        }
+        // Discrete first: the one with its own memory, else the first.
+        list.sort_by_key(|g| std::cmp::Reverse(g.vram_total.unwrap_or(0)));
+        let mut list = list.into_iter();
+        let main = list.next();
+        (main, list.collect())
+    }
+
+    /// On Linux the cards come from sysfs and NVIDIA's from its driver (NVML). sysinfo's own listing would
+    /// describe Intel and other GPUs through a Vulkan instance, which loads every installed Vulkan driver
+    /// (about 120 MB and 0.15 s of CPU) to learn a name and a memory figure that is only the caller's own use.
+    #[cfg(target_os = "linux")]
+    fn gpu_list(&mut self) -> Vec<Gpu> {
+        if self.drm.is_none() || (self.count > 0 && self.count.is_multiple_of(60)) {
+            self.drm = Some(platform::drm_gpus());
+        }
+        #[cfg(feature = "nvidia")]
+        let nvml = self
+            .nvml
+            .get_or_insert_with(|| {
+                self.drm
+                    .iter()
+                    .flatten()
+                    .any(|g| g.vendor_id == platform::VENDOR_NVIDIA)
+                    .then(crate::nvml::Nvml::init)
+                    .flatten()
+            })
+            .as_ref();
+        #[cfg(feature = "nvidia")]
+        let has_nvml = nvml.is_some();
+        #[cfg(not(feature = "nvidia"))]
+        let has_nvml = false;
+
+        let mut list = Vec::new();
+        for card in self.drm.iter().flatten() {
+            let vendor = card.vendor.clone();
+            // Without the PCI ID database (minimal systems, containers) only the maker is known.
+            let name = match &card.model {
+                Some(model) => short_gpu_name(model, vendor.as_deref()),
+                None => match card.vendor_id {
+                    platform::VENDOR_NVIDIA => "NVIDIA GPU",
+                    platform::VENDOR_AMD => "AMD GPU",
+                    0x8086 => "Intel graphics",
+                    _ => "GPU",
+                }
+                .to_string(),
+            };
+            let mut gpu = Gpu {
+                name,
+                vendor,
+                usage: None,
+                vram_used: None,
+                vram_total: None,
+                temperature: None,
+                sleeping: false,
+            };
+            match card.vendor_id {
+                // Listed from NVML below, when it loads.
+                platform::VENDOR_NVIDIA if has_nvml => continue,
+                platform::VENDOR_AMD => {
+                    (gpu.usage, gpu.vram_used, gpu.vram_total, gpu.temperature) =
+                        platform::amd_usage(&card.device);
+                }
+                _ => {}
+            }
+            list.push(gpu);
+        }
+        #[cfg(feature = "nvidia")]
+        if let Some(nvml) = nvml {
+            for i in 0..nvml.device_count().unwrap_or(0) {
+                let Some(d) = nvml.device_by_index(i) else {
+                    continue;
+                };
+                let vendor = Some("NVIDIA Corporation".to_string());
+                let memory = d.memory_info();
+                list.push(Gpu {
+                    name: short_gpu_name(
+                        &d.name().unwrap_or_else(|| "GPU".into()),
+                        vendor.as_deref(),
+                    ),
+                    vendor,
+                    usage: d.utilization_rates().map(|u| u.gpu as f32),
+                    vram_used: memory.as_ref().map(|m| m.used),
+                    vram_total: memory.as_ref().map(|m| m.total),
+                    temperature: d.temperature().map(|t| t as f32),
+                    sleeping: false,
+                });
+            }
+        }
+        // Without figures to tell them apart, NVIDIA's is the discrete one.
+        list.sort_by_key(|g| !g.vendor.as_deref().is_some_and(|v| v.contains("NVIDIA")));
+        list
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn gpu_list(&mut self) -> Vec<Gpu> {
+        let Some(gpus) = self.gpus.as_mut() else {
+            return Vec::new();
+        };
         gpus.refresh(true);
         let mut list: Vec<Gpu> = gpus
             .iter()
@@ -372,30 +497,19 @@ impl Sampler {
                 sleeping: false,
             })
             .collect();
-        // A GPU sysinfo does not list (the Raspberry Pi's).
-        if list.is_empty() {
-            list.extend(self.soc_gpu.read());
-        }
-        // Discrete first: the one with its own memory, else the first.
         list.sort_by_key(|g| std::cmp::Reverse(g.vram_total.unwrap_or(0)));
-        #[cfg(all(feature = "nvidia", any(target_os = "linux", target_os = "windows")))]
+        #[cfg(all(feature = "nvidia", target_os = "windows"))]
         if let Some(main) = list
             .first_mut()
             .filter(|g| g.vendor.as_deref().is_some_and(|v| v.contains("NVIDIA")))
-            && let Some(nvml) = self
-                .nvml
-                .get_or_insert_with(|| nvml_wrapper::Nvml::init().ok())
+            && let Some(nvml) = self.nvml.get_or_insert_with(crate::nvml::Nvml::init)
         {
-            use nvml_wrapper::enum_wrappers::device::TemperatureSensor;
             main.temperature = nvml
                 .device_by_index(0)
-                .and_then(|d| d.temperature(TemperatureSensor::Gpu))
-                .ok()
+                .and_then(|d| d.temperature())
                 .map(|t| t as f32);
         }
-        let mut list = list.into_iter();
-        let main = list.next();
-        (main, list.collect())
+        list
     }
 
     fn temperature(&mut self, threads: usize, chip: platform::Chip) -> Temperature {
@@ -453,7 +567,7 @@ impl Sampler {
             self.count.is_multiple_of(30),
             DiskRefreshKind::nothing().with_storage(),
         );
-        let home = std::env::home_dir().unwrap_or_else(|| Path::new("/").to_path_buf());
+        let home = &self.home;
         // The volume holding the user's files: on macOS the Data volume, on Windows the system drive.
         let disk = disks
             .iter()

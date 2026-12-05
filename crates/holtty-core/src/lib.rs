@@ -16,6 +16,8 @@ pub mod storage;
 pub mod usage;
 pub mod view;
 
+#[cfg(all(feature = "nvidia", any(target_os = "linux", target_os = "windows")))]
+mod nvml;
 mod platform;
 
 pub use history::{History, Point, bucket};

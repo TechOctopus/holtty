@@ -249,6 +249,19 @@ pub struct Pages {
     pub disk: DiskView,
 }
 
+impl Pages {
+    /// Whether the open page (or dashboard) has anything that animates between 1-second readings.
+    pub fn animating(&self) -> bool {
+        match self.page {
+            None => true,
+            Some(Page::Disk | Page::Memory | Page::Processes) => true,
+            Some(Page::Gpu) => self.feed.as_ref().is_none_or(|f| f.gpu.is_none()),
+            Some(Page::Network) => self.feed.as_ref().is_none_or(|f| f.net.is_none()),
+            Some(Page::Temperature | Page::About) => false,
+        }
+    }
+}
+
 impl Default for Pages {
     fn default() -> Self {
         Pages {
@@ -311,6 +324,8 @@ impl Dashboard {
         p.note = None;
         p.pending.clear();
         p.stuck.clear();
+        // Reset card element IDs so GPUI clears any stuck `.active()` pressed state from fast clicks.
+        self.cards_epoch = self.cards_epoch.wrapping_add(1);
     }
 
     /// Take what the page threads sent. True when something changed.

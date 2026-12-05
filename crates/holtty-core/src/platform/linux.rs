@@ -1,32 +1,43 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use super::MemoryExtra;
 use crate::sampler::{Fan, Gpu, MemoryPart, PartKind};
 
-fn meminfo() -> Vec<(String, u64)> {
-    fs::read_to_string("/proc/meminfo")
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|line| {
-            let (key, rest) = line.split_once(':')?;
-            let kib: u64 = rest.split_whitespace().next()?.parse().ok()?;
-            Some((key.to_string(), kib * 1024))
-        })
-        .collect()
-}
-
 /// Cached is the page cache plus reclaimable slab. The used memory splits into apps' private memory
 /// (`AnonPages`), files held in RAM (`Shmem`: tmpfs such as /tmp and /dev/shm) and the kernel (the rest).
 pub fn memory_extra(used: u64) -> MemoryExtra {
-    let info = meminfo();
-    let get = |k: &str| info.iter().find(|(key, _)| key == k).map(|(_, v)| *v);
-    let cached = match (get("Cached"), get("SReclaimable")) {
+    let text = fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let (mut cached_kib, mut sreclaim, mut anon, mut shmem) = (None, None, None, None);
+    for line in text.lines() {
+        let Some((key, rest)) = line.split_once(':') else {
+            continue;
+        };
+        let slot = match key {
+            "Cached" => &mut cached_kib,
+            "SReclaimable" => &mut sreclaim,
+            "AnonPages" => &mut anon,
+            "Shmem" => &mut shmem,
+            _ => continue,
+        };
+        if let Some(kib) = rest
+            .split_whitespace()
+            .next()
+            .and_then(|v| v.parse::<u64>().ok())
+        {
+            *slot = Some(kib * 1024);
+        }
+        if cached_kib.is_some() && sreclaim.is_some() && anon.is_some() && shmem.is_some() {
+            break;
+        }
+    }
+    let cached = match (cached_kib, sreclaim) {
         (None, None) => None,
         (a, b) => Some(a.unwrap_or(0) + b.unwrap_or(0)),
     };
     let mut parts = Vec::new();
-    if let (Some(anon), Some(shmem)) = (get("AnonPages"), get("Shmem")) {
+    if let (Some(anon), Some(shmem)) = (anon, shmem) {
         let apps = anon.min(used);
         let files = shmem.min(used - apps);
         parts.push(MemoryPart {
@@ -52,93 +63,157 @@ fn read(path: impl AsRef<Path>) -> Option<String> {
     fs::read_to_string(path).ok().map(|s| s.trim().to_string())
 }
 
+/// Discovered Intel coretemp sysfs paths: each unique physical core's `tempN_input` file, plus the index
+/// into that list for each logical CPU (topology never changes while Holtty runs).
+struct CoreTempMap {
+    inputs: Vec<PathBuf>,
+    cpu_to_input: Vec<Option<usize>>,
+}
+
+fn coretemp_map(threads: usize) -> &'static CoreTempMap {
+    static MAP: OnceLock<CoreTempMap> = OnceLock::new();
+    MAP.get_or_init(|| {
+        let empty = CoreTempMap {
+            inputs: Vec::new(),
+            cpu_to_input: Vec::new(),
+        };
+        let Ok(dirs) = fs::read_dir("/sys/class/hwmon") else {
+            return empty;
+        };
+        let Some(dir) = dirs
+            .flatten()
+            .map(|d| d.path())
+            .find(|p| read(p.join("name")).as_deref() == Some("coretemp"))
+        else {
+            return empty;
+        };
+        let mut inputs = Vec::new();
+        let mut by_core = std::collections::HashMap::new();
+        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let file = entry.file_name().to_string_lossy().into_owned();
+            let Some(n) = file
+                .strip_prefix("temp")
+                .and_then(|s| s.strip_suffix("_label"))
+            else {
+                continue;
+            };
+            let Some(core) = read(entry.path())
+                .and_then(|l| l.strip_prefix("Core ").and_then(|c| c.parse::<u32>().ok()))
+            else {
+                continue;
+            };
+            let input = dir.join(format!("temp{n}_input"));
+            if input.is_file() {
+                let idx = inputs.len();
+                inputs.push(input);
+                by_core.insert(core, idx);
+            }
+        }
+        if inputs.is_empty() {
+            return empty;
+        }
+        let cpu_to_input = (0..threads)
+            .map(|cpu| {
+                read(format!("/sys/devices/system/cpu/cpu{cpu}/topology/core_id"))
+                    .and_then(|id| id.parse::<u32>().ok())
+                    .and_then(|id| by_core.get(&id).copied())
+            })
+            .collect();
+        CoreTempMap {
+            inputs,
+            cpu_to_input,
+        }
+    })
+}
+
 /// Per-core temperatures from coretemp (Intel), mapped to logical CPUs through their physical core id.
 /// Empty elsewhere (AMD's k10temp reports one die temperature, shown with the other sensors).
 pub fn per_cpu_temperatures(threads: usize) -> Vec<Option<f32>> {
-    let Ok(dirs) = fs::read_dir("/sys/class/hwmon") else {
-        return Vec::new();
-    };
-    let Some(dir) = dirs
-        .flatten()
-        .map(|d| d.path())
-        .find(|p| read(p.join("name")).as_deref() == Some("coretemp"))
-    else {
-        return Vec::new();
-    };
-    let mut by_core = std::collections::HashMap::new();
-    for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
-        let file = entry.file_name().to_string_lossy().into_owned();
-        let Some(n) = file
-            .strip_prefix("temp")
-            .and_then(|s| s.strip_suffix("_label"))
-        else {
-            continue;
-        };
-        let Some(core) = read(entry.path())
-            .and_then(|l| l.strip_prefix("Core ").and_then(|c| c.parse::<u32>().ok()))
-        else {
-            continue;
-        };
-        if let Some(milli) =
-            read(dir.join(format!("temp{n}_input"))).and_then(|v| v.parse::<f32>().ok())
-        {
-            by_core.insert(core, milli / 1000.0);
-        }
-    }
-    if by_core.is_empty() {
+    let map = coretemp_map(threads);
+    if map.inputs.is_empty() {
         return Vec::new();
     }
-    (0..threads)
-        .map(|cpu| {
-            read(format!("/sys/devices/system/cpu/cpu{cpu}/topology/core_id"))
-                .and_then(|id| id.parse::<u32>().ok())
-                .and_then(|id| by_core.get(&id).copied())
+    let temps: Vec<Option<f32>> = map
+        .inputs
+        .iter()
+        .map(|p| {
+            read(p)
+                .and_then(|v| v.parse::<f32>().ok())
+                .map(|m| m / 1000.0)
         })
+        .collect();
+    map.cpu_to_input
+        .iter()
+        .map(|idx| idx.and_then(|i| temps.get(i).copied().flatten()))
         .collect()
+}
+
+struct FanSource {
+    label: String,
+    input: PathBuf,
+    pwm: PathBuf,
+}
+
+fn fan_sources() -> &'static [FanSource] {
+    static FANS: OnceLock<Vec<FanSource>> = OnceLock::new();
+    FANS.get_or_init(|| {
+        let Ok(dirs) = fs::read_dir("/sys/class/hwmon") else {
+            return Vec::new();
+        };
+        let mut dirs: Vec<PathBuf> = dirs.flatten().map(|d| d.path()).collect();
+        dirs.sort();
+        let mut out = Vec::new();
+        for dir in dirs {
+            let chip = read(dir.join("name")).unwrap_or_default();
+            let mut inputs: Vec<u32> = fs::read_dir(&dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|e| {
+                    e.file_name()
+                        .to_str()?
+                        .strip_prefix("fan")?
+                        .strip_suffix("_input")?
+                        .parse()
+                        .ok()
+                })
+                .collect();
+            inputs.sort_unstable();
+            for n in inputs {
+                let label = read(dir.join(format!("fan{n}_label"))).unwrap_or_else(|| {
+                    match chip.as_str() {
+                        "pwmfan" | "pwm-fan" | "cooling_fan" => "Fan".into(),
+                        _ => format!("{chip} fan{n}"),
+                    }
+                });
+                out.push(FanSource {
+                    label,
+                    input: dir.join(format!("fan{n}_input")),
+                    pwm: dir.join(format!("pwm{n}")),
+                });
+            }
+        }
+        out
+    })
 }
 
 /// Every fan with a speed sensor in hwmon (`fanN_input`, rpm), with the PWM duty (`pwmN`, 0–255) when the
 /// same chip drives it. The Raspberry Pi 5's fan header is `pwmfan`.
 pub fn fans() -> Vec<Fan> {
-    let Ok(dirs) = fs::read_dir("/sys/class/hwmon") else {
-        return Vec::new();
-    };
-    let mut dirs: Vec<PathBuf> = dirs.flatten().map(|d| d.path()).collect();
-    dirs.sort();
-    let mut out = Vec::new();
-    for dir in dirs {
-        let chip = read(dir.join("name")).unwrap_or_default();
-        let mut inputs: Vec<u32> = fs::read_dir(&dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|e| {
-                e.file_name()
-                    .to_str()?
-                    .strip_prefix("fan")?
-                    .strip_suffix("_input")?
-                    .parse()
-                    .ok()
-            })
-            .collect();
-        inputs.sort_unstable();
-        for n in inputs {
-            let Some(rpm) = read(dir.join(format!("fan{n}_input"))).and_then(|v| v.parse().ok())
-            else {
-                continue;
-            };
-            let label =
-                read(dir.join(format!("fan{n}_label"))).unwrap_or_else(|| match chip.as_str() {
-                    "pwmfan" | "pwm-fan" | "cooling_fan" => "Fan".into(),
-                    _ => format!("{chip} fan{n}"),
-                });
-            let duty = read(dir.join(format!("pwm{n}")))
+    fan_sources()
+        .iter()
+        .filter_map(|f| {
+            let rpm = read(&f.input).and_then(|v| v.parse().ok())?;
+            let duty = read(&f.pwm)
                 .and_then(|v| v.parse::<f32>().ok())
                 .map(|pwm| (pwm / 255.0 * 100.0).clamp(0.0, 100.0));
-            out.push(Fan { label, rpm, duty });
-        }
-    }
-    out
+            Some(Fan {
+                label: f.label.clone(),
+                rpm,
+                duty,
+            })
+        })
+        .collect()
 }
 
 /// The Raspberry Pi's V3D GPU (Pi 4 and 5), which sysinfo does not list. The Raspberry Pi kernel reports how
@@ -246,16 +321,27 @@ impl V3d {
     }
 }
 
-/// A discrete NVIDIA GPU in runtime suspend (Optimus laptops).
+/// A discrete NVIDIA GPU in runtime suspend (Optimus laptops). PCI device paths are discovered once so
+/// steady-state sampling reads only the GPU's `power/runtime_status` file instead of scanning all PCI devices.
 pub fn nvidia_sleeping() -> bool {
-    let Ok(devices) = fs::read_dir("/sys/bus/pci/devices") else {
-        return false;
-    };
-    devices.flatten().map(|d| d.path()).any(|dev| {
-        read(dev.join("vendor")).as_deref() == Some("0x10de")
-            && read(dev.join("class")).is_some_and(|c| c.starts_with("0x03"))
-            && read(dev.join("power/runtime_status")).as_deref() == Some("suspended")
-    })
+    static STATUS_PATHS: OnceLock<Vec<PathBuf>> = OnceLock::new();
+    let paths = STATUS_PATHS.get_or_init(|| {
+        let Ok(devices) = fs::read_dir("/sys/bus/pci/devices") else {
+            return Vec::new();
+        };
+        devices
+            .flatten()
+            .map(|d| d.path())
+            .filter(|dev| {
+                read(dev.join("vendor")).as_deref() == Some("0x10de")
+                    && read(dev.join("class")).is_some_and(|c| c.starts_with("0x03"))
+            })
+            .map(|dev| dev.join("power/runtime_status"))
+            .collect()
+    });
+    paths
+        .iter()
+        .any(|p| read(p).as_deref() == Some("suspended"))
 }
 
 /// Physical adapters are backed by a device; tunnels, bridges, Docker veths and Tailscale are not.
@@ -299,3 +385,7 @@ mod tests {
         assert_eq!(GpuStats::parse("queue\ttimestamp\tjobs\truntime\n"), None);
     }
 }
+
+// GPUs from sysfs and the PCI ID database, avoiding a Vulkan instance (120 MB of drivers).
+mod drm;
+pub use drm::*;

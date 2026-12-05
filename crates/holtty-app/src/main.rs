@@ -18,17 +18,18 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Application, Bounds, ClickEvent, Context, FocusHandle, IntoElement,
-    KeyBinding, KeyDownEvent, Menu, MenuItem, MouseButton, Render, ScrollHandle, Stateful, Timer,
-    TitlebarOptions, Window, WindowBounds, WindowDecorations, WindowOptions, actions, canvas, div,
-    point, prelude::*, px, size,
+    AnyElement, AnyView, App, Application, Bounds, ClickEvent, Context, Entity, FocusHandle,
+    IntoElement, KeyBinding, KeyDownEvent, Menu, MenuItem, MouseButton, Render, ScrollHandle,
+    Stateful, StyleRefinement, Subscription, Timer, TitlebarOptions, WeakEntity, Window,
+    WindowBounds, WindowDecorations, WindowOptions, actions, canvas, div, point, prelude::*, px,
+    size,
 };
 use holtty_core::matrix::Paint;
 use holtty_core::ramp;
 use holtty_core::view::{self, Cards};
 use holtty_core::{History, Point, Sampler, Snapshot};
 
-use crate::dots::{Fill, Graph, Series};
+use crate::dots::{Fill, Graph, Series, Sparks};
 use crate::pages::{Page, Pages, kit};
 use crate::stats::Stats;
 use crate::theme::{p, space, text};
@@ -39,8 +40,11 @@ use crate::widgets::{
 
 actions!(holtty, [Quit, About, CheckForUpdates]);
 
-/// Frames per second for the twinkle; the readings themselves come once a second.
-const FRAME: Duration = Duration::from_millis(83);
+/// Time between twinkle frames (8 a second; the slowest spark takes seconds to fade, so more frames would
+/// only redraw the window more often). The readings themselves come once a second.
+const FRAME: Duration = Duration::from_millis(125);
+/// Poll interval while the window is unfocused or showing a static page (nothing to animate).
+const IDLE_POLL: Duration = Duration::from_millis(250);
 const SAMPLE: Duration = Duration::from_secs(1);
 /// How often the recent readings are saved, besides when the window closes and when Holtty quits.
 const SAVE_EVERY: Duration = Duration::from_secs(30);
@@ -72,6 +76,73 @@ struct Dashboard {
     shown: bool,
     /// When the history was last saved.
     saved: Instant,
+    /// The cards, drawn again only when the dashboard changes (a reading, a page, the window's size). In
+    /// between, the frames that only twinkle the sparks reuse their layout and paint.
+    cards: Entity<CardsView>,
+    /// The title bar as a cached view, so twinkle frames do not rebuild its SVG buttons and tooltips.
+    titlebar: Entity<TitlebarView>,
+    /// Bumped when a modal closes so cards get fresh interactive state (works around GPUI's fast-click
+    /// `.active()` state staying stuck when an occluding modal opens before the MouseUp paint).
+    cards_epoch: usize,
+    /// What twinkles the cards' sparks on every frame.
+    sparkle: Entity<Sparkle>,
+    sparks: Sparks,
+    _cards_follow: Subscription,
+}
+
+/// The dashboard's cards as a view of their own, so they can be cached between readings.
+struct CardsView {
+    dashboard: WeakEntity<Dashboard>,
+}
+
+impl Render for CardsView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let cards = self.dashboard.update(cx, |d, cx| d.cards(window, cx)).ok();
+        div().size_full().flex().flex_col().children(cards)
+    }
+}
+
+/// The custom title bar as a cached view so 8 fps twinkle frames skip rebuilding its icons and controls.
+struct TitlebarView {
+    dashboard: WeakEntity<Dashboard>,
+}
+
+impl Render for TitlebarView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let bar = self
+            .dashboard
+            .update(cx, |d, cx| {
+                titlebar::Bar {
+                    press: d.press.clone(),
+                    tools: d.bar_tools(cx),
+                }
+                .element(window)
+            })
+            .ok();
+        div().w_full().children(bar)
+    }
+}
+
+/// Paints the cards' sparks over them at the current time. Notifying it draws a frame that twinkles the
+/// sparks while the cards themselves are reused. Under a page that does not move, nothing notifies it and the
+/// sparks hold still, still visible through the page's scrim.
+struct Sparkle {
+    sparks: Sparks,
+    started: Instant,
+}
+
+impl Render for Sparkle {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let (sparks, time) = (self.sparks.clone(), self.started.elapsed().as_secs_f32());
+        canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| dots::paint_sparks(window, bounds, &sparks, time),
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
 }
 
 /// Whether the cards show their detail rows. With the window too short for every card in full, the cards
@@ -142,11 +213,22 @@ impl Dashboard {
                     if d.saved.elapsed() >= SAVE_EVERY {
                         d.save_history();
                     }
-                    if d.shown && (fresh || d.active) {
+                    let animating = d.active && d.pages.animating();
+                    if d.shown && fresh {
                         cx.notify();
+                    } else if d.shown && animating {
+                        // Only the sparks (or an animated page) move: draw without building the cards again.
+                        d.sparkle.update(cx, |_, cx| cx.notify());
                     }
+                    // Active and animating: 8 fps. Unfocused or static page: gentle 4 Hz poll.
                     // With the window closed only the readings go on: one look a second is enough.
-                    if d.shown { FRAME } else { SAMPLE }
+                    if !d.shown {
+                        SAMPLE
+                    } else if animating {
+                        FRAME
+                    } else {
+                        IDLE_POLL
+                    }
                 });
                 match alive {
                     Ok(next) => wait = next,
@@ -162,13 +244,36 @@ impl Dashboard {
             .map_or(0, |d| d.as_millis() as u64);
         history.restore(load_history(), now_ms);
 
+        let started = Instant::now();
+        let sparks = Sparks::default();
+        let dashboard = cx.weak_entity();
+        let cards = cx.new(|_| CardsView {
+            dashboard: dashboard.clone(),
+        });
+        let titlebar = cx.new(|_| TitlebarView { dashboard });
+        let sparkle = cx.new(|_| Sparkle {
+            sparks: sparks.clone(),
+            started,
+        });
+        // Whatever changes the dashboard may change its cards or title bar (updater pill, etc.).
+        let follow = cx.observe_self(|d, cx| {
+            d.cards.update(cx, |_, cx| cx.notify());
+            d.titlebar.update(cx, |_, cx| cx.notify());
+        });
+
         Dashboard {
+            cards,
+            titlebar,
+            cards_epoch: 0,
+            sparkle,
+            sparks,
+            _cards_follow: follow,
             history,
             shown: true,
             saved: Instant::now(),
             last: None,
             readings: rx,
-            started: Instant::now(),
+            started,
             active: true,
             pages: Pages::default(),
             focus: cx.focus_handle(),
@@ -247,11 +352,12 @@ impl Render for Dashboard {
         let body = self.body(window, cx);
         let stats = self.stats.element((1000 / FRAME.as_millis()) as u32);
         let bar = titlebar::shown(window).then(|| {
-            titlebar::Bar {
-                press: self.press.clone(),
-                tools: self.bar_tools(cx),
-            }
-            .element(window)
+            AnyView::from(self.titlebar.clone()).cached(
+                StyleRefinement::default()
+                    .w_full()
+                    .h(titlebar::HEIGHT)
+                    .flex_shrink_0(),
+            )
         });
         // Focus is kept under the title bar: a press where focus is taken counts as handled, and on Windows
         // a handled press on the bar never reaches the system, which moves the window and runs its buttons.
@@ -354,7 +460,7 @@ impl Dashboard {
         cx.restart();
     }
 
-    /// Everything under the title bar: the cards, and over them an open page.
+    /// Everything under the title bar: the cards, their sparks, and over them an open page.
     fn body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         // The frame holds what floats (an open page, the stats overlay); the cards scroll inside it when the
         // window is too short for them, instead of cutting off their lower rows.
@@ -365,6 +471,21 @@ impl Dashboard {
             .w_full()
             .flex()
             .flex_col();
+        let time = self.started.elapsed().as_secs_f32();
+        let overlay = self
+            .last
+            .as_ref()
+            .and_then(|snap| self.page_overlay(snap, time, window.viewport_size(), cx));
+        let cards = AnyView::from(self.cards.clone())
+            .cached(StyleRefinement::default().flex_1().min_h(px(0.)).w_full());
+        frame
+            .child(cards)
+            .child(self.sparkle.clone())
+            .children(overlay)
+    }
+
+    /// The cards, laid out for the window; [`CardsView`] draws them.
+    fn cards(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let root = div()
             .flex_1()
             .min_h(px(0.))
@@ -378,8 +499,9 @@ impl Dashboard {
             move |root: gpui::Div| root.id("cards").track_scroll(&handle).overflow_y_scroll();
         let wide = window.viewport_size().width >= px(1180.);
         let full = !self.fit.get().compact;
-        // After this frame's layout, see whether the cards fit; if that changes how they should be shown,
-        // draw again at once rather than at the next reading.
+        // After layout, see whether the cards fit; if that changes how they should be shown,
+        // draw again at once rather than at the next reading. Kept inside CardsView so it runs
+        // only when the cards actually re-layout, not on every twinkle frame.
         let (handle, fit, view) = (self.scroll.clone(), self.fit.clone(), cx.entity_id());
         let check = canvas(
             move |_, _, cx| {
@@ -396,12 +518,45 @@ impl Dashboard {
         )
         .absolute()
         .size_0();
+        let sparks = self.sparks.clone();
+        let split_key = self
+            .last
+            .as_ref()
+            .and_then(|s| s.disk.as_ref())
+            .and_then(|d| self.pages.disk.summary_of(&d.mount))
+            .map_or(0u64, |s| {
+                s.total ^ (s.segments().len() as u64).rotate_left(17)
+            });
+        // Everything the graphs' dots are drawn from. A graph's cached sprite is reused while this key and its
+        // size stay the same, so anything new that changes how dots look (a setting, a palette) must go in here,
+        // or the graphs keep showing the old picture.
+        let data_key = self.last.as_ref().map_or(1u64, |s| s.at_ms.wrapping_add(2))
+            ^ (u64::from(theme::dark()) << 63)
+            ^ (u64::from(full) << 62)
+            ^ split_key.rotate_left(7);
+        // Painted before the graphs: reuses cached sprites on hover/scroll, or retires them on a new reading.
+        let reset = {
+            let sparks = sparks.clone();
+            canvas(
+                |_, _, _| {},
+                move |_, _, window, _| sparks.begin(window, data_key),
+            )
+            .absolute()
+            .size_0()
+        };
+        let frame = div()
+            .flex_1()
+            .min_h(px(0.))
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(reset);
         let Some(snap) = &self.last else {
-            let time = self.started.elapsed().as_secs_f32();
-            return frame.child(scroll(skeleton(root, wide, time)));
+            return frame
+                .child(scroll(skeleton(root, wide, &sparks)))
+                .child(check);
         };
         let cards = view::cards(snap, &self.history);
-        let time = self.started.elapsed().as_secs_f32();
         let points: std::rc::Rc<[Point]> = self.history.points().copied().collect();
         let now = snap.at_ms;
         let series = |pick: fn(&Point) -> Option<f64>, paint, max| Series {
@@ -418,17 +573,17 @@ impl Dashboard {
             Graph::new(
                 series(|p| Some(p.cpu as f64), Paint::Rows(ramp::CPU), 100.0),
                 None,
-                time,
+                sparks.clone(),
             ),
         );
-        let memory = memory_card(&cards, full, time);
+        let memory = memory_card(&cards, full, &sparks);
         let gpu = gpu_card(
             &cards,
             full,
             Graph::new(
                 series(|p| p.gpu.map(f64::from), Paint::Rows(ramp::GPU), 100.0),
                 None,
-                time,
+                sparks.clone(),
             ),
         );
         let temp = temp_card(
@@ -437,7 +592,7 @@ impl Dashboard {
             Graph::new(
                 series(|p| p.temp.map(f64::from), Paint::Rows(ramp::TEMP), 100.0),
                 None,
-                time,
+                sparks.clone(),
             ),
         );
         let split = snap
@@ -446,23 +601,23 @@ impl Dashboard {
             .and_then(|d| self.pages.disk.summary_of(&d.mount))
             .map(|s| s.segments())
             .unwrap_or_default();
-        let storage = storage_card(&cards, full, split, time);
+        let storage = storage_card(&cards, full, split, &sparks);
         let scale = cards.network.scale;
         let net_graph = Graph::new(
             series(|p| Some(p.rx), Paint::Rows(ramp::DOWN), scale),
             Some(series(|p| Some(p.tx), Paint::Rows(ramp::UP), scale)),
-            time,
+            sparks.clone(),
         );
         let network = network_card(&cards, full, net_graph);
         // CPU opens the processes, Memory what holds it, GPU and Network who uses them, Temperature every
         // sensor, Storage what fills the drive.
-        let cpu = openable(cpu, "cpu-card", Page::Processes, cx);
-        let memory = openable(memory, "memory-card", Page::Memory, cx);
-        let gpu = openable(gpu, "gpu-card", Page::Gpu, cx);
-        let temp = openable(temp, "temp-card", Page::Temperature, cx);
-        let storage = openable(storage, "storage-card", Page::Disk, cx);
-        let network = openable(network, "network-card", Page::Network, cx);
-        let overlay = self.page_overlay(snap, time, window.viewport_size(), cx);
+        let epoch = self.cards_epoch;
+        let cpu = openable(cpu, "cpu-card", epoch, Page::Processes, cx);
+        let memory = openable(memory, "memory-card", epoch, Page::Memory, cx);
+        let gpu = openable(gpu, "gpu-card", epoch, Page::Gpu, cx);
+        let temp = openable(temp, "temp-card", epoch, Page::Temperature, cx);
+        let storage = openable(storage, "storage-card", epoch, Page::Disk, cx);
+        let network = openable(network, "network-card", epoch, Page::Network, cx);
 
         let top = [
             cpu.into_any_element(),
@@ -476,8 +631,9 @@ impl Dashboard {
         } else {
             root
         };
-        let root = grid(root, wide, top, storage, network);
-        frame.child(scroll(root)).child(check).children(overlay)
+        frame
+            .child(scroll(grid(root, wide, top, storage, network)))
+            .child(check)
     }
 }
 
@@ -520,14 +676,14 @@ fn grid(
 
 /// Before the first reading: the same cards with their titles and empty dot grids, so nothing moves when
 /// the numbers arrive.
-fn skeleton(root: gpui::Div, wide: bool, time: f32) -> gpui::Div {
+fn skeleton(root: gpui::Div, wide: bool, sparks: &Sparks) -> gpui::Div {
     let blank = |title: &str| {
         card(title, "").child(value("–", "")).child(
             Fill {
                 percent: None,
                 segments: Vec::new(),
                 fallback: ramp::CPU,
-                time,
+                sparks: sparks.clone(),
             }
             .element(),
         )
@@ -540,12 +696,13 @@ fn skeleton(root: gpui::Div, wide: bool, time: f32) -> gpui::Div {
 fn openable(
     card: gpui::Div,
     id: &'static str,
+    epoch: usize,
     page: Page,
     cx: &mut Context<Dashboard>,
 ) -> Stateful<gpui::Div> {
     let t = p();
     let (edge, pressed) = (t.fg.opacity(0.22), t.pressed);
-    card.id(id)
+    card.id((id, epoch))
         .group(CARD)
         .cursor_pointer()
         .hover(move |s| s.border_color(edge))
@@ -604,7 +761,7 @@ fn cpu_card(cards: &Cards, full: bool, graph: Graph) -> gpui::Div {
         .when(full, |c| c.child(details))
 }
 
-fn memory_card(cards: &Cards, full: bool, time: f32) -> gpui::Div {
+fn memory_card(cards: &Cards, full: bool, sparks: &Sparks) -> gpui::Div {
     let m = &cards.memory;
     card("Memory", &m.meta)
         .child(reading(&m.value, &m.unit, full))
@@ -613,7 +770,7 @@ fn memory_card(cards: &Cards, full: bool, time: f32) -> gpui::Div {
                 percent: Some(m.percent),
                 segments: m.segments.clone(),
                 fallback: ramp::MEM,
-                time,
+                sparks: sparks.clone(),
             }
             .element(),
             full,
@@ -692,7 +849,7 @@ fn storage_card(
     cards: &Cards,
     full: bool,
     split: Vec<holtty_core::matrix::Segment>,
-    time: f32,
+    sparks: &Sparks,
 ) -> gpui::Div {
     let s = &cards.storage;
     card("Storage", &s.meta)
@@ -702,7 +859,7 @@ fn storage_card(
                 percent: s.percent,
                 segments: split,
                 fallback: ramp::DISK,
-                time,
+                sparks: sparks.clone(),
             }
             .element(),
             full,

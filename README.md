@@ -92,7 +92,8 @@ Every [release](https://github.com/TechOctopus/holtty/releases) has builds for e
   `sh -s -- --uninstall` instead of `sh` removes it. The script is
   [marketing/public/install.sh](marketing/public/install.sh). By hand: `holtty-<version>-linux-x86_64.tar.gz`
   is laid out like `~/.local`, so `tar -xzf holtty-*-linux-x86_64.tar.gz -C ~/.local --strip-components=1`
-  does the same.
+  does the same. Running `holtty-app` requires glibc 2.31+ (Ubuntu 20.04+, Debian 11+, RHEL/Rocky/Alma 9+,
+  Fedora, Arch, openSUSE), `libxkbcommon-x11`, and a Vulkan driver (or Mesa Lavapipe).
 - **Windows** (x86_64): `Holtty.exe` is the portable app: nothing to install, it runs from wherever you save
   it (`holtty-<version>-windows-x86_64.exe` is the same file). `holtty-<version>-windows-x86_64.zip` has it
   with `holtty.exe`, the command.

@@ -8,9 +8,9 @@
 //! one step off it with hairline borders instead of shadows, neutral greys with text hierarchy by color, and
 //! one accent kept for focus and primary actions.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use gpui::{FontFeatures, Hsla, Pixels, Styled, WindowAppearance, px};
 use holtty_core::ramp::Rgb;
@@ -34,9 +34,11 @@ pub fn dark() -> bool {
 
 /// Digits of one width everywhere under `el`, so readings that change every second don't jitter.
 pub fn tabular<E: Styled>(mut el: E) -> E {
+    static TNUM: LazyLock<FontFeatures> =
+        LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".into(), 1)])));
     el.text_style()
         .get_or_insert_with(Default::default)
-        .font_features = Some(FontFeatures(Arc::new(vec![("tnum".into(), 1)])));
+        .font_features = Some(TNUM.clone());
     el
 }
 
@@ -191,9 +193,28 @@ pub fn data(c: Rgb) -> Rgb {
     if dark() {
         return c;
     }
-    let (l, a, b) = holtty_core::ramp::oklab(c);
-    let l = (l * 0.86).min(0.72);
-    holtty_core::ramp::from_oklab_lab(l, a * 1.08, b * 1.08)
+    // Every dot is converted on every frame, from a few dozen colors: remember the last ones, each under
+    // the bits of the color it came from.
+    type Deepened = [Option<([u32; 3], Rgb)>; 64];
+    thread_local! {
+        static DEEPENED: RefCell<Deepened> = const { RefCell::new([None; 64]) };
+    }
+    let key = [c.r.to_bits(), c.g.to_bits(), c.b.to_bits()];
+    let slot =
+        (key[0] ^ key[1].rotate_left(11) ^ key[2].rotate_left(22)).wrapping_mul(0x9e37_79b9) >> 26;
+    DEEPENED.with_borrow_mut(|cache| {
+        let entry = &mut cache[slot as usize];
+        match entry {
+            Some((k, out)) if *k == key => *out,
+            _ => {
+                let (l, a, b) = holtty_core::ramp::oklab(c);
+                let l = (l * 0.86).min(0.72);
+                let out = holtty_core::ramp::from_oklab_lab(l, a * 1.08, b * 1.08);
+                *entry = Some((key, out));
+                out
+            }
+        }
+    })
 }
 
 // Sizes. Two control heights, one control radius, one surface radius, one spacing scale.

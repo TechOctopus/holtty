@@ -30,6 +30,9 @@ main() {
   fi
 
   [ "$(uname -s)" = "Linux" ] || fail "this script installs the Linux build. For macOS and Windows, see https://holtty.davydautech.org/#download"
+  if command -v ldd > /dev/null 2>&1 && ldd --version 2>&1 | grep -qi musl; then
+    fail "prebuilt Linux releases require glibc 2.31+ (musl/Alpine is not supported by prebuilt binaries). You can build the CLI from source: cargo install --git https://github.com/$REPO holtty-cli"
+  fi
   case "$(uname -m)" in
     x86_64 | amd64) platform="linux-x86_64" ;;
     *) fail "there is no build for $(uname -m) yet. You can build it from source: https://github.com/$REPO#install-a-build-from-source" ;;
@@ -75,6 +78,22 @@ main() {
     *":$PREFIX/bin:"*) ;;
     *) say "Note: $PREFIX/bin is not on your PATH, so add it to run holtty-app and holtty by name." ;;
   esac
+
+  if command -v ldd > /dev/null 2>&1; then
+    missing="$(ldd "$PREFIX/bin/holtty-app" 2>&1 | awk '/not found/ { printf "%s ", $1 }')"
+    if [ -n "$missing" ]; then
+      say "Note: holtty-app needs missing shared libraries: $missing"
+      if command -v apt-get > /dev/null 2>&1; then
+        say "  Install with: sudo apt install libxkbcommon-x11-0 libxcb1 libvulkan1"
+      elif command -v dnf > /dev/null 2>&1; then
+        say "  Install with: sudo dnf install libxkbcommon-x11 libxcb vulkan-loader"
+      elif command -v pacman > /dev/null 2>&1; then
+        say "  Install with: sudo pacman -S libxkbcommon-x11 libxcb vulkan-icd-loader"
+      elif command -v zypper > /dev/null 2>&1; then
+        say "  Install with: sudo zypper install libxkbcommon-x11-0 libxcb1 libvulkan1"
+      fi
+    fi
+  fi
 }
 
 uninstall() {

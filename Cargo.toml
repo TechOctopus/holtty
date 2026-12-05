@@ -4,7 +4,7 @@ members = ["crates/holtty-core", "crates/holtty-cli", "crates/holtty-app"]
 default-members = ["crates/holtty-core", "crates/holtty-cli"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
@@ -13,14 +13,32 @@ repository = "https://github.com/TechOctopus/holtty"
 
 [workspace.dependencies]
 holtty-core = { path = "crates/holtty-core" }
-sysinfo = "0.40.4"
+sysinfo = { version = "0.40.4", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [profile.release]
-lto = "thin"
+# Workspace crates stay at opt-level = 3 for hot rendering and sampling loops while dependencies optimize
+# for size ("z"), keeping full speed on our code while cutting several megabytes of cold dependency code.
+opt-level = 3
+lto = "fat"
 codegen-units = 1
 strip = true
+# No unwinding tables or landing pads (2 MB of the app). A panic ends the program, in any thread.
+panic = "abort"
+
+[profile.release.package."*"]
+opt-level = "z"
+
+# Hot UI/layout/GPU-submit crates stay at opt-level = 3 so frames stay fast while ~90% of dependencies stay -Oz.
+[profile.release.package.gpui]
+opt-level = 3
+
+[profile.release.package.taffy]
+opt-level = 3
+
+[profile.release.package.blade-graphics]
+opt-level = 3
 
 # gpui 0.2.2 → zed-async-tar → xattr 0.2.3 uses libc::ENOATTR, which newer libc removed on Linux.
 # Drop this once gpui moves to xattr 1.x.

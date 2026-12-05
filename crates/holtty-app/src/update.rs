@@ -463,13 +463,14 @@ mod install {
     //! macOS the whole Holtty.app is swapped for the new one.
 
     use std::fs;
-    use std::io::{self, Cursor, Read};
-    use std::path::{Component, Path, PathBuf};
+    use std::io::{self, Read};
+    use std::path::{Path, PathBuf};
 
     /// A file out of a release archive: its path inside the archive, contents and Unix mode.
     pub struct Entry {
         pub path: PathBuf,
         pub data: Vec<u8>,
+        #[cfg_attr(not(unix), allow(dead_code))]
         pub mode: Option<u32>,
     }
 
@@ -539,35 +540,53 @@ mod install {
         let bad = |e: &dyn std::fmt::Display| format!("The download could not be unpacked ({e}).");
         let mut entries = Vec::new();
         if name.ends_with(".zip") {
-            let mut zip = zip::ZipArchive::new(Cursor::new(archive)).map_err(|e| bad(&e))?;
-            for i in 0..zip.len() {
-                let mut file = zip.by_index(i).map_err(|e| bad(&e))?;
-                if file.is_dir() {
-                    continue;
+            #[cfg(not(target_os = "linux"))]
+            {
+                let mut zip =
+                    zip::ZipArchive::new(io::Cursor::new(archive)).map_err(|e| bad(&e))?;
+                for i in 0..zip.len() {
+                    let mut file = zip.by_index(i).map_err(|e| bad(&e))?;
+                    if file.is_dir() {
+                        continue;
+                    }
+                    let path = file
+                        .enclosed_name()
+                        .ok_or_else(|| bad(&"a path leaves the archive"))?;
+                    let mode = file.unix_mode();
+                    let mut data = Vec::new();
+                    file.read_to_end(&mut data).map_err(|e| bad(&e))?;
+                    entries.push(Entry { path, data, mode });
                 }
-                let path = file
-                    .enclosed_name()
-                    .ok_or_else(|| bad(&"a path leaves the archive"))?;
-                let mode = file.unix_mode();
-                let mut data = Vec::new();
-                file.read_to_end(&mut data).map_err(|e| bad(&e))?;
-                entries.push(Entry { path, data, mode });
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let _ = archive;
+                return Err(bad(&"unexpected .zip archive on Linux"));
             }
         } else {
-            let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(archive));
-            for file in tar.entries().map_err(|e| bad(&e))? {
-                let mut file = file.map_err(|e| bad(&e))?;
-                if !file.header().entry_type().is_file() {
-                    continue;
+            #[cfg(target_os = "linux")]
+            {
+                use std::path::Component;
+                let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(archive));
+                for file in tar.entries().map_err(|e| bad(&e))? {
+                    let mut file = file.map_err(|e| bad(&e))?;
+                    if !file.header().entry_type().is_file() {
+                        continue;
+                    }
+                    let path = file.path().map_err(|e| bad(&e))?.into_owned();
+                    if !path.components().all(|c| matches!(c, Component::Normal(_))) {
+                        return Err(bad(&"a path leaves the archive"));
+                    }
+                    let mode = file.header().mode().ok();
+                    let mut data = Vec::new();
+                    file.read_to_end(&mut data).map_err(|e| bad(&e))?;
+                    entries.push(Entry { path, data, mode });
                 }
-                let path = file.path().map_err(|e| bad(&e))?.into_owned();
-                if !path.components().all(|c| matches!(c, Component::Normal(_))) {
-                    return Err(bad(&"a path leaves the archive"));
-                }
-                let mode = file.header().mode().ok();
-                let mut data = Vec::new();
-                file.read_to_end(&mut data).map_err(|e| bad(&e))?;
-                entries.push(Entry { path, data, mode });
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = archive;
+                return Err(bad(&"unexpected .tar.gz archive on this platform"));
             }
         }
         Ok(entries)
@@ -669,7 +688,6 @@ mod install {
     #[cfg(test)]
     pub mod tests {
         use super::*;
-        use std::io::Write;
 
         pub fn temp(name: &str) -> PathBuf {
             let dir =
@@ -679,6 +697,7 @@ mod install {
             dir
         }
 
+        #[cfg(target_os = "linux")]
         pub fn tar_gz(files: &[(&str, &[u8])]) -> Vec<u8> {
             let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
             let mut tar = tar::Builder::new(gz);
@@ -692,8 +711,10 @@ mod install {
             tar.into_inner().unwrap().finish().unwrap()
         }
 
+        #[cfg(not(target_os = "linux"))]
         fn zip(files: &[(&str, &[u8], u32)]) -> Vec<u8> {
-            let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            use std::io::Write;
+            let mut z = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
             for (path, data, mode) in files {
                 let o = zip::write::SimpleFileOptions::default()
                     .compression_method(zip::CompressionMethod::Stored)
@@ -718,6 +739,7 @@ mod install {
             );
         }
 
+        #[cfg(target_os = "linux")]
         #[test]
         fn refuses_paths_that_leave_the_archive() {
             let mut h = tar::Header::new_gnu();
@@ -733,6 +755,7 @@ mod install {
             assert!(unpack(&archive, "a.tar.gz").is_err());
         }
 
+        #[cfg(target_os = "linux")]
         #[test]
         fn replaces_the_app_and_the_command_next_to_it() {
             let dir = temp("binaries");
@@ -765,17 +788,29 @@ mod install {
             let dir = temp("app-only");
             let exe = dir.join(BINARY);
             fs::write(&exe, "old app").unwrap();
-            let archive = zip(&[
-                (&format!("holtty-9.0.0/{BINARY}"), b"new app", 0o755),
-                (&format!("holtty-9.0.0/{CLI}"), b"new cli", 0o755),
-            ]);
-            put(&archive, "holtty-9.0.0-windows-x86_64.zip", &exe).unwrap();
+            #[cfg(target_os = "linux")]
+            let (archive, name) = (
+                tar_gz(&[
+                    (&format!("holtty-9.0.0/{BINARY}"), b"new app"),
+                    (&format!("holtty-9.0.0/{CLI}"), b"new cli"),
+                ]),
+                "holtty-9.0.0-linux-x86_64.tar.gz",
+            );
+            #[cfg(not(target_os = "linux"))]
+            let (archive, name) = (
+                zip(&[
+                    (&format!("holtty-9.0.0/{BINARY}"), b"new app", 0o755),
+                    (&format!("holtty-9.0.0/{CLI}"), b"new cli", 0o755),
+                ]),
+                "holtty-9.0.0-windows-x86_64.zip",
+            );
+            put(&archive, name, &exe).unwrap();
             assert_eq!(fs::read(&exe).unwrap(), b"new app");
             assert!(!dir.join(CLI).exists());
             fs::remove_dir_all(dir).unwrap();
         }
 
-        #[cfg(unix)]
+        #[cfg(all(unix, not(target_os = "linux")))]
         #[test]
         fn swaps_a_whole_bundle() {
             use std::os::unix::fs::PermissionsExt;
