@@ -27,6 +27,21 @@ jobs:
       - run: cargo test -p holtty-core -p holtty-cli
       - run: cargo run -p holtty-cli -- --json
 
+  # The website's demo: holtty-core without machine reading, and holtty-web, built for WebAssembly.
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy -p holtty-web --all-targets -- -D warnings
+      - run: cargo test -p holtty-web
+      - run: cargo clippy -p holtty-core --no-default-features --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo build -p holtty-web --target wasm32-unknown-unknown --profile wasm
+
   # Desktop app (GPUI): it must build on all three.
   app:
     strategy:

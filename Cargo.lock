@@ -2524,6 +2524,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "holtty-web"
+version = "0.1.1"
+dependencies = [
+ "holtty-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "home"
 version = "0.5.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"

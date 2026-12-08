@@ -1,15 +1,26 @@
-// The interactive copy of Holtty: the overview and every page, at the app's own sizes, with made-up
-// readings. Plain DOM and canvas, so the page ships no framework for it beyond the island that mounts it.
+// The interactive copy of Holtty: the overview and every page, at the app's own sizes. The readings are made
+// up, in scenarios, by Holtty's own core in WebAssembly (sim.ts), which also words the overview's cards and
+// lays out their dots. Plain DOM and canvas, so the page ships no framework for it beyond the island that
+// mounts it.
 
 import { hex, ramp, rampGradient, rgba, type RampName, type Rgb } from "@/lib/color";
 import type { OS } from "@/lib/platform";
-import { APPS_BLURB, CACHE_PARTS, diskCategories, GiB, KERNEL_PARTS, KiB, MEMORY_CATEGORIES, MiB, SYSTEM_DATA, type DiskCategory, type Proc, type SystemData } from "./data";
-import { bar, dotMeter, fill, graph, mirrored, prepare, type Segment } from "./dots";
-import { SAMPLE_MS, Sim } from "./sim";
+import { APPS_BLURB, CACHE_PARTS, diskCategories, GiB, KERNEL_PARTS, KiB, MEMORY_CATEGORIES, MiB, SCENARIOS, scenarioApp, SYSTEM_DATA, type DiskCategory, type Proc, type ScenarioKey, type SystemData } from "./data";
+import { bar, CELL, dotMeter, drawDots, prepare, type Segment } from "./dots";
+import { FILL, GRAPH, loadCore, SAMPLE_MS, Sim } from "./sim";
 
 export interface Demo {
   setOS(os: OS): void;
+  setScenario(key: ScenarioKey): void;
   destroy(): void;
+}
+
+export interface Options {
+  scenario: ScenarioKey;
+  /** The demo ended a scenario itself (its app was quit on a page). */
+  onScenario(key: ScenarioKey): void;
+  /** The latest release's version, shown on the About page; null leaves it out. */
+  version: string | null;
 }
 
 type PageKey = "procs" | "memory" | "gpu" | "temp" | "network" | "disk" | "about";
@@ -35,8 +46,6 @@ function rateParts(b: number): [string, string] {
   return [String(Math.round(b)), "B/s"];
 }
 const rate = (b: number) => rateParts(b).join(" ");
-/** The overview's detail rows: two decimals, as the app writes them. */
-const gib2 = (b: number) => (b >= GiB ? `${(b / GiB).toFixed(2)} GiB` : `${(b / MiB).toFixed(1)} MiB`);
 const pct = (v: number) => (v >= 10 || v === 0 ? `${v.toFixed(0)}%` : `${v.toFixed(1)}%`);
 function upFor(s: number): string {
   if (s < 3600) return `${Math.max(1, Math.round(s / 60))} m`;
@@ -75,8 +84,13 @@ const icon = (name: string, small = false) => `<svg class="i${small ? " s" : ""}
 const meter = (key: string, name: RampName) =>
   `<div class="hd-meter"><i data-m="${key}" style="background:${rampGradient(name)};clip-path:inset(0 100% 0 0)"></i></div>`;
 
+/** The Memory card's meters, by the core's labels, and the ramp each is drawn in. */
+const MEM_RAMP: Record<string, RampName> = { Available: "avail", Cached: "cached", Free: "free", Swap: "swap" };
+
 interface LiveProc extends Proc {
   now: number;
+  /** Run by the scenario: quitting it ends the scenario. */
+  scenario?: boolean;
 }
 interface NetProc {
   pid: number;
@@ -123,17 +137,22 @@ const freshState = (): State => ({
   hover: null,
 });
 
-export function mount(root: HTMLElement, initial: OS): Demo {
+export function mount(root: HTMLElement, initial: OS, opts: Options): Demo {
   let os = initial;
   let sys: SystemData = SYSTEM_DATA[os];
-  let sim = new Sim(sys);
+  let scenario: ScenarioKey = opts.scenario;
+  let core: WebAssembly.Module | null = null;
+  let sim!: Sim;
   let st = freshState();
   let procs: LiveProc[] = [];
   let net: NetProc[] = [];
   let cats: DiskCategory[] = [];
   let files: NonNullable<SystemData["filesInRam"]> = [];
-  let sensorNow: number[] = [];
   let gpuNow: number[] = [];
+  /** The scenario app's network use, kept across samples for its running total. */
+  let scNet: NetProc | null = null;
+  /** When the scenario started, in the demo's clock. */
+  let scSince = 0;
   let size = WIDE;
   let scale = 1;
   let visible = false;
@@ -162,56 +181,91 @@ export function mount(root: HTMLElement, initial: OS): Demo {
 
   // ---------- Data that moves ----------
 
+  const scenarioIndex = () => SCENARIOS.findIndex((x) => x.key === scenario);
+
   function resetData() {
     sys = SYSTEM_DATA[os];
-    sim = new Sim(sys);
+    sim?.free();
+    sim = new Sim(core!, sys, scenarioIndex());
+    scSince = sim.now - 600_000;
     st = freshState();
     procs = sys.procs.map((p) => ({ ...p, now: p.cpu }));
     net = (sys.netProcs ?? []).map((p) => ({ ...p, now: [p.down, p.up], total: [0, 0] }));
+    scNet = null;
     cats = diskCategories(os).map((c) => ({ ...c, items: [...c.items] }));
     files = [...(sys.filesInRam ?? [])];
-    sensorNow = sys.sensors.map((s) => s.base);
+    sim.setFiles(files.reduce((a, f) => a + f.size, 0));
+    sim.setDisk(diskParts());
     gpuNow = sys.gpuProcs.map((p) => p.usage);
   }
 
+  /** What fills the disk, for the core: the categories' sizes and colors. */
+  const diskParts = () => cats.map((c) => ({ name: c.name, size: c.items.reduce((a, i) => a + i.size, 0), color: c.color }));
+
+  /** The scenario's app, while it runs (a finished build or a closed leak has none). */
+  function scenarioRunning() {
+    const app = scenarioApp(os, scenario), stage = sim.owned.stage;
+    return app && stage !== "done" && stage !== "closed" ? app : null;
+  }
+
+  /** The processes, with the scenario's own first. */
+  function liveProcs(): LiveProc[] {
+    const app = scenarioRunning(), o = sim.owned;
+    const up = Math.max(60, (sim.now - scSince) / 1000);
+    const extra: LiveProc[] = (app?.procs ?? []).map((p) => ({ pid: p.pid, name: p.name, cpu: 0, now: o.cpu * p.share, mem: o.mem * p.share, up, user: ME, cmd: p.cmd, threads: p.threads, app: app!.app, scenario: true }));
+    return [...extra, ...procs];
+  }
+
+  /** Spread the readings over the processes that make them. */
   function jitter() {
-    const load = sim.last(sim.cpu), base = procs.reduce((a, p) => a + p.cpu, 0) || 1;
+    const o = sim.owned;
+    const load = Math.max(0, sim.cpu - o.cpu), base = procs.reduce((a, p) => a + p.cpu, 0) || 1;
     for (const p of procs) p.now = Math.max(0, p.cpu * (load / base) * (0.55 + Math.random() * 0.9));
-    const t = sim.last(sim.temp);
-    sensorNow = sys.sensors.map((s) => clamp(s.base + (t - 55) * 0.7 + (Math.random() - 0.5) * 2, s.lo, s.hi));
-    const g = sim.last(sim.gpu), gb = sys.gpuProcs.reduce((a, p) => a + p.usage, 0) || 1;
+    const g = Math.max(0, sim.gpu - o.gpu), gb = sys.gpuProcs.reduce((a, p) => a + p.usage, 0) || 1;
     gpuNow = sys.gpuProcs.map((p) => p.usage * (g / gb) * (0.6 + Math.random() * 0.8));
-    const rx = sim.last(sim.rx), tx = sim.last(sim.tx);
+    const rx = Math.max(0, sim.rx - o.rx), tx = Math.max(0, sim.tx - o.tx);
     const nd = net.reduce((a, p) => a + p.down, 0) || 1, nu = net.reduce((a, p) => a + p.up, 0) || 1;
     for (const p of net) {
       p.now = [(p.down / nd) * rx * (0.6 + Math.random() * 0.8), (p.up / nu) * tx * (0.6 + Math.random() * 0.8)];
       p.total[0] += p.now[0];
       p.total[1] += p.now[1];
     }
+    const app = scenarioRunning();
+    if (app && o.rx + o.tx > 0) {
+      const head = app.procs[0];
+      if (!scNet || scNet.pid !== head.pid) scNet = { pid: head.pid, name: head.name, down: 0, up: 0, now: [0, 0], total: [0, 0] };
+      scNet.now = [o.rx, o.tx];
+      scNet.total[0] += o.rx;
+      scNet.total[1] += o.tx;
+    } else if (scNet) scNet.now = [0, 0];
   }
 
-  const gpuTemp = () => 38 + sim.last(sim.gpu) * 0.55 + sim.last(sim.temp) * 0.1;
-  const vramUsed = () => (sys.vram ? sys.vram * (0.18 + sim.last(sim.gpu) / 160) : 0);
-  const cacheBytes = () => sys.ram * 0.21;
-  const kernelBytes = () => sys.ram * (os === "mac" ? 0.1 : 0.07);
-  const diskUsed = () => cats.reduce((a, c) => a + c.items.reduce((b, i) => b + i.size, 0), 0);
-  const netMax = () => {
-    const peak = Math.max(sim.peak(sim.rx), sim.peak(sim.tx), 64 * KiB);
-    return 2 ** Math.ceil(Math.log2(peak));
-  };
-  function loadAvg(): string {
-    const avg = (n: number) => (sim.cpu.slice(-n).reduce((a, b) => a + b, 0) / Math.min(n, sim.cpu.length)) * (sys.threads / 100);
-    return [60, 300, 600].map((n) => avg(n).toFixed(2)).join(" · ");
+  /** The scenario ends: its app was quit on a page. */
+  function endScenario() {
+    setScenario("everyday");
+    opts.onScenario("everyday");
   }
+  function setScenario(key: ScenarioKey) {
+    if (key === scenario) return;
+    scenario = key;
+    scSince = sim?.now ?? 0;
+    sim?.setScenario(scenarioIndex());
+    scNet = null;
+  }
+
+  const kernelBytes = () => sys.ram * (os === "mac" ? 0.11 : 0.07);
+  /** A category's size on the Disk page; a download lands in Documents. */
+  const categorySize = (c: DiskCategory) => c.items.reduce((a, i) => a + i.size, 0) + (c.name === "Documents" ? sim.downloaded : 0);
+  const isDownloads = (it: DiskCategory["items"][number]) => /Downloads[\\/]$/.test(it.name);
   /** What uses memory, by the Memory page's categories. */
   function memoryParts() {
-    const used = sim.memUsed;
+    const used = sim.memUsed, procs = liveProcs();
     const system = procs.filter((p) => !p.app && !p.kernel).reduce((a, p) => a + p.mem, 0);
     const inFiles = files.reduce((a, f) => a + f.size, 0);
     const kernel = kernelBytes();
     const appsRaw = procs.filter((p) => p.app).reduce((a, p) => a + p.mem, 0) || 1;
     const apps = Math.max(appsRaw * 0.3, used - system - inFiles - kernel);
-    return { used, apps, appsK: apps / appsRaw, system, files: inFiles, kernel, cache: cacheBytes() };
+    return { used, apps, appsK: apps / appsRaw, system, files: inFiles, kernel, cache: sim.cached };
   }
 
   // ---------- The window ----------
@@ -237,16 +291,16 @@ export function mount(root: HTMLElement, initial: OS): Demo {
   const kv = (label: string, key: string, cls = "") => `<div class="hd-kv${cls}"><span>${label}</span><span data-k="${key}"></span></div>`;
 
   function overview(): string {
-    const cpuMeta = [sys.cpuModel, sys.cores, ...(sys.ghz ? [`${sys.ghz.toFixed(1)} GHz`] : [])];
-    const cores = Array.from({ length: sys.threads }, (_, i) => `<div class="hd-core"><span>C${i}</span>${meter(`core${i}`, "cpu")}<span data-k="core${i}"></span></div>`).join("");
+    const c = sim.cards;
+    const cores = c.cpu.cores.map((_, i) => `<div class="hd-core"><span>C${i}</span>${meter(`core${i}`, "cpu")}<span data-k="core${i}"></span></div>`).join("");
     const cpu = card(
       "procs",
       "CPU: show processes",
-      title("CPU", cpuMeta) +
+      title("CPU", [], "cpumeta") +
         reading("cpu", "%") +
         `<div class="hd-graph"><canvas data-c="cpu"></canvas></div>` +
         caption("10 min", "Show processes", "now") +
-        `<div class="hd-details"><div class="hd-cores">${cores}</div>${sys.loadAverage ? kv("Load average", "load", " hd-load") : ""}</div>`,
+        `<div class="hd-details"><div class="hd-cores">${cores}</div>${c.cpu.load != null ? kv("Load average", "load", " hd-load") : ""}</div>`,
     );
     const memory = card(
       "memory",
@@ -255,25 +309,21 @@ export function mount(root: HTMLElement, initial: OS): Demo {
         reading("mem", "GiB used") +
         `<div class="hd-graph"><canvas data-c="mem"></canvas></div>` +
         caption("0%", "Show what uses memory", "100%") +
-        `<div class="hd-details">${mrow("Available", "avail", "avail")}${mrow("Cached", "cached", "cached")}${mrow("Free", "free", "free")}${mrow("Swap", "swap", "swap")}</div>`,
+        `<div class="hd-details">${c.memory.meters.map((m) => mrow(m.label, `mm:${m.label}`, MEM_RAMP[m.label] ?? "mem")).join("")}</div>`,
     );
-    const gpuDetails =
-      (sys.vram ? mrow("VRAM", "vram", "gpu") : `<div class="hd-kv"><span>Memory</span><span>Shared with the CPU</span></div>`) +
-      (sys.gpuTemp ? kv("Temperature", "gputemp") : "") +
-      (sys.otherGraphics ? `<div class="hd-kv"><span>Other graphics</span><span>${esc(sys.otherGraphics)}</span></div>` : "");
+    const gpuDetails = (c.gpu.vram ? mrow("VRAM", "vram", "gpu") : "") + c.gpu.rows.map(([label], i) => kv(esc(label), `gr${i}`)).join("");
     const gpu = card(
       "gpu",
       "GPU: show processes",
-      title("GPU", [sys.gpu]) + reading("gpu", "%") + `<div class="hd-graph"><canvas data-c="gpu"></canvas></div>` + caption("10 min", "Show processes", "now") + `<div class="hd-details">${gpuDetails}</div>`,
+      title("GPU", [], "gpumeta") + reading("gpu", "%") + `<div class="hd-graph"><canvas data-c="gpu"></canvas></div>` + caption("10 min", "Show processes", "now") + `<div class="hd-details">${gpuDetails}</div>`,
     );
-    const chips = sys.perCoreTemps
-      ? `<div class="hd-11 hd-m">Per CPU</div><div class="hd-chips" style="grid-template-columns:repeat(4,1fr)">${Array.from({ length: sys.threads }, (_, i) => `<div class="hd-chip"><span>C${i}</span><span data-k="ct${i}"></span></div>`).join("")}</div>`
-      : `<div class="hd-11 hd-m">Sensors</div><div class="hd-chips" style="grid-template-columns:1fr 1fr">${sys.sensors.map((s, i) => `<div class="hd-chip"><span>${esc(s.label)}</span><span data-k="sn${i}"></span></div>`).join("")}</div>`;
-    const fans = sys.fans.map((f, i) => kv(esc(f.label), `fan${i}`)).join("");
+    const t = c.temperature;
+    const chips = `<div class="hd-11 hd-m">${esc(t.chips_title)}</div><div class="hd-chips" style="grid-template-columns:repeat(${t.chip_columns},1fr)">${t.chips.map((x, i) => `<div class="hd-chip"><span>${esc(x.label)}</span><span data-k="chip${i}"></span></div>`).join("")}</div>`;
+    const fans = t.rows.map(([label], i) => kv(esc(label), `fan${i}`)).join("");
     const temp = card(
       "temp",
       "Temperature: show every sensor",
-      title("Temperature", ["CPU"]) +
+      title("Temperature", [], "tempmeta") +
         reading("temp", "°C") +
         `<div class="hd-graph"><canvas data-c="temp"></canvas></div>` +
         swapCaption("10 min", "temprange", "Show every sensor", "now") +
@@ -286,14 +336,14 @@ export function mount(root: HTMLElement, initial: OS): Demo {
         reading("disk", "GiB free") +
         `<div class="hd-graph"><canvas data-c="disk"></canvas></div>` +
         caption("0%", "Show what fills the disk", "100%") +
-        `<div class="hd-details">${mrow("Used", "used", "disk")}${kv("Used space", "usedspace")}<div class="hd-kv"><span>Total</span><span>${bytes(sys.disk.total)}</span></div></div>`,
+        `<div class="hd-details">${mrow("Used", "used", "disk")}${c.storage.rows.map(([label], i) => kv(esc(label), `sr${i}`)).join("")}</div>`,
     );
     const dir = (name: string, mark: string, k: string) =>
       `<div class="hd-dir"><div class="hd-legend"><span class="hd-mark" style="background:${mark}"></span>${name}</div>${reading(k, "KiB/s")}<div class="hd-netpeak hd-12">${kv("Peak", `${k}peak`)}${kv("Since boot", `${k}total`)}</div></div>`;
     const network = card(
       "network",
       "Network: show processes",
-      title("Network", [sys.iface]) +
+      title("Network", [], "netmeta") +
         `<div class="hd-net"><div class="hd-netl">${dir("Download", "#2ed3b0", "rx")}${dir("Upload", "#a061d1", "tx")}</div><div class="hd-netr"><div class="hd-graph tall"><canvas data-c="net"></canvas></div>${swapCaption("10 min", "netscale", "Show processes", "now")}</div></div>`,
       " wide",
     );
@@ -302,6 +352,7 @@ export function mount(root: HTMLElement, initial: OS): Demo {
   }
 
   function build() {
+    if (!core) return;
     win.className = `hd-win hd-os-${os}${size === NARROW ? " hd-narrow" : ""}`;
     win.style.setProperty("--hd-font", sys.font);
     win.style.width = `${size.w}px`;
@@ -322,8 +373,7 @@ export function mount(root: HTMLElement, initial: OS): Demo {
     const want = width >= 700 ? WIDE : NARROW;
     if (want !== size) {
       size = want;
-      build();
-      return;
+      if (core) return build();
     }
     scale = width / size.w;
     win.style.transform = `scale(${scale})`;
@@ -336,63 +386,67 @@ export function mount(root: HTMLElement, initial: OS): Demo {
     }
   }
 
-  // ---------- Overview readings, once a sample ----------
+  // ---------- Overview readings, once a sample: the core's words for every card ----------
 
   function update() {
-    const cpu = sim.last(sim.cpu);
-    text("cpu", cpu.toFixed(0));
-    sim.cores.forEach((c, i) => (text(`core${i}`, `${c.toFixed(0)}%`), setMeter(`core${i}`, c / 100)));
-    if (sys.loadAverage) text("load", loadAvg());
+    const c = sim.cards;
+    const pct01 = (m: { percent: number | null }) => (m.percent ?? 0) / 100;
+    text("cpumeta", c.cpu.meta);
+    text("cpu", c.cpu.value);
+    c.cpu.cores.forEach((m, i) => (text(`core${i}`, m.value), setMeter(`core${i}`, pct01(m))));
+    if (c.cpu.load != null) text("load", c.cpu.load);
 
-    const used = sim.memUsed, cached = cacheBytes(), avail = sys.ram - used, free = Math.max(0, avail - cached);
-    text("mem", (used / GiB).toFixed(2));
-    text("memmeta", `${((used / sys.ram) * 100).toFixed(0)}% of ${(sys.ram / GiB).toFixed(1)} GiB`);
-    text("avail", gib2(avail));
-    setMeter("avail", avail / sys.ram);
-    text("cached", gib2(cached));
-    setMeter("cached", cached / sys.ram);
-    text("free", gib2(free));
-    setMeter("free", free / sys.ram);
-    text("swap", `${gib2(sim.swapUsed)} / ${gib2(sys.swap)}`);
-    setMeter("swap", sim.swapUsed / sys.swap);
-
-    text("gpu", sim.last(sim.gpu).toFixed(0));
-    if (sys.vram) {
-      text("vram", `${gib2(vramUsed())} / ${gib2(sys.vram)}`);
-      setMeter("vram", vramUsed() / sys.vram);
+    text("memmeta", c.memory.meta);
+    text("mem", c.memory.value);
+    text("mem-u", c.memory.unit);
+    for (const m of c.memory.meters) {
+      text(`mm:${m.label}`, m.value);
+      setMeter(`mm:${m.label}`, pct01(m));
     }
-    if (sys.gpuTemp) text("gputemp", `${gpuTemp().toFixed(0)}°C`);
 
-    const t = sim.last(sim.temp);
-    text("temp", t.toFixed(0));
+    text("gpumeta", c.gpu.meta);
+    text("gpu", c.gpu.value);
+    if (c.gpu.vram) {
+      text("vram", c.gpu.vram.value);
+      setMeter("vram", pct01(c.gpu.vram));
+    }
+    c.gpu.rows.forEach(([, v], i) => text(`gr${i}`, v));
+
+    const t = c.temperature;
+    text("tempmeta", t.meta);
+    text("temp", t.value);
     text("temprange", "0–100 °C");
-    const paint = (k: string, v: number) => {
-      text(k, `${v.toFixed(0)}°`);
-      const el = refs.get(k);
-      if (el) el.style.color = rgba(ramp("temp", v));
-    };
-    if (sys.perCoreTemps) sim.coreTemps.forEach((v, i) => paint(`ct${i}`, v));
-    else sensorNow.forEach((v, i) => paint(`sn${i}`, v));
-    sys.fans.forEach((f, i) => text(`fan${i}`, `${Math.round(f.rpm + (t - 55) * 40)} rpm`));
+    t.chips.forEach((x, i) => {
+      text(`chip${i}`, x.value);
+      const el = refs.get(`chip${i}`);
+      if (el && x.celsius != null) el.style.color = rgba(ramp("temp", x.celsius));
+    });
+    t.rows.forEach(([, v], i) => text(`fan${i}`, v));
 
-    const du = diskUsed();
-    text("disk", ((sys.disk.total - du) / GiB).toFixed(1));
-    text("diskmeta", `${((du / sys.disk.total) * 100).toFixed(0)}% used`);
-    text("usedspace", bytes(du));
-    setMeter("used", du / sys.disk.total);
-    text("used", `${((du / sys.disk.total) * 100).toFixed(0)}%`);
+    text("diskmeta", c.storage.meta);
+    text("disk", c.storage.value);
+    text("disk-u", c.storage.unit);
+    text("used", c.storage.used.value);
+    setMeter("used", pct01(c.storage.used));
+    c.storage.rows.forEach(([, v], i) => text(`sr${i}`, v));
 
-    for (const [k, a, total] of [["rx", sim.rx, sim.rxTotal], ["tx", sim.tx, sim.txTotal]] as const) {
-      const [n, u] = rateParts(sim.last(a));
-      text(k, n);
-      text(`${k}-u`, u);
-      text(`${k}peak`, rate(sim.peak(a)));
-      text(`${k}total`, bytes(total));
+    text("netmeta", c.network.meta);
+    for (const [k, d] of [["rx", c.network.down], ["tx", c.network.up]] as const) {
+      text(k, d.value);
+      text(`${k}-u`, d.unit);
+      text(`${k}peak`, d.peak);
+      text(`${k}total`, d.total);
     }
-    text("netscale", `scale ${rate(netMax())}`);
+    text("netscale", c.network.scale_label);
   }
 
-  // ---------- Canvases, every frame ----------
+  // ---------- Canvases, every frame: dots the core laid out ----------
+
+  /** A time graph, bottom up. */
+  function plotGraph(ctx: CanvasRenderingContext2D, w: number, h: number, which: (typeof GRAPH)[keyof typeof GRAPH], time: number) {
+    const cols = Math.max(1, Math.floor(w / CELL)), rows = Math.max(1, Math.floor(h / CELL));
+    drawDots(ctx, sim.graph(which, cols, rows), (w - cols * CELL) / 2, h, -1, time);
+  }
 
   function draw() {
     const time = performance.now() / 1000;
@@ -400,28 +454,31 @@ export function mount(root: HTMLElement, initial: OS): Demo {
       const p = prepare(cv, scale);
       if (!p) continue;
       const { ctx, w, h } = p;
-      const cols = Math.floor(w / 9);
+      const cols = Math.max(1, Math.floor(w / CELL));
       switch (cv.dataset.c) {
         case "cpu":
-          graph(ctx, w, h, sim.series(sim.cpu, cols), "cpu", 100, time);
+          plotGraph(ctx, w, h, GRAPH.cpu, time);
           break;
         case "gpu":
-          graph(ctx, w, h, sim.series(sim.gpu, cols), "gpu", 100, time);
+          plotGraph(ctx, w, h, GRAPH.gpu, time);
           break;
         case "temp":
-          graph(ctx, w, h, sim.series(sim.temp, cols), "temp", 100, time);
+          plotGraph(ctx, w, h, GRAPH.temp, time);
           break;
-        case "mem": {
-          const segs: Segment[] | null = sys.memSegments?.map((s) => ({ color: s.color, value: s.share })) ?? null;
-          fill(ctx, w, h, sim.memUsed / sys.ram, segs, "mem", time);
+        case "mem":
+        case "disk": {
+          const rows = Math.max(1, Math.floor(h / CELL));
+          const dots = sim.fill(cv.dataset.c === "mem" ? FILL.memory : FILL.storage, cols, rows);
+          drawDots(ctx, dots, (w - cols * CELL) / 2, h - (h - rows * CELL) / 2, -1, time);
           break;
         }
-        case "disk":
-          fill(ctx, w, h, diskUsed() / sys.disk.total, cats.map((c) => ({ color: c.color, value: c.items.reduce((a, i) => a + i.size, 0) })), "disk", time);
+        case "net": {
+          // Download grows up from the middle and upload down from it, on one scale.
+          const mid = h / 2, rows = Math.max(1, Math.floor(mid / CELL)), x0 = (w - cols * CELL) / 2;
+          drawDots(ctx, sim.graph(GRAPH.down, cols, rows), x0, mid, -1, time);
+          drawDots(ctx, sim.graph(GRAPH.up, cols, rows), x0, mid, 1, time);
           break;
-        case "net":
-          mirrored(ctx, w, h, sim.series(sim.rx, cols, true), sim.series(sim.tx, cols, true), netMax(), time);
-          break;
+        }
         case "membar": {
           const m = memoryParts();
           const segs = memSegments(m);
@@ -432,7 +489,7 @@ export function mount(root: HTMLElement, initial: OS): Demo {
           bar(ctx, w, h, [{ color: "#e4572e", value: sim.swapUsed }], sys.swap, null, 7, time);
           break;
         case "diskbar":
-          bar(ctx, w, h, cats.map((c) => ({ color: c.color, value: c.items.reduce((a, i) => a + i.size, 0) })), sys.disk.total, st.hover, 3, time);
+          bar(ctx, w, h, cats.map((c) => ({ color: c.color, value: categorySize(c) })), sys.disk.total, st.hover, 3, time);
           break;
       }
     }
@@ -454,7 +511,7 @@ export function mount(root: HTMLElement, initial: OS): Demo {
   }
 
   function procsPage(): string {
-    const total = sim.last(sim.cpu), threads = procs.reduce((a, p) => a + p.threads, 0);
+    const procs = liveProcs(), total = sim.cpu, threads = procs.reduce((a, p) => a + p.threads, 0);
     const head = headCard(
       `<div class="hd-headline"><span class="big">${pct(total)}</span><span>CPU</span><span>${procs.length} processes</span><span>${threads} threads</span></div>` +
         note(`CPU: share of all ${sys.threads} cores over the last 2 seconds, so the rows add up to the CPU graph. Memory: what each process keeps for itself.`),
@@ -504,7 +561,16 @@ export function mount(root: HTMLElement, initial: OS): Demo {
 
   function memoryPage(): string {
     const m = memoryParts(), list = memCats(), segs = memSegments(m);
-    const pressure = os === "linux" ? "Live · no memory pressure" : "Live";
+    // Linux's pressure stall figure (holtty-app/src/pages/memory.rs words it): apps wait once RAM runs short.
+    const stall = Math.max(0, (m.used / sys.ram - 0.88) * 400);
+    const pressure =
+      os !== "linux"
+        ? "Live"
+        : stall < 1
+          ? "Live · no memory pressure"
+          : stall < 10
+            ? `Live · light memory pressure (${stall.toFixed(1)}%)`
+            : `Live · apps wait for memory ${stall.toFixed(0)}% of the time`;
     const head =
       headCard(
         `<div class="hd-headline"><span class="big">${bytes(m.used)}</span><span>of ${bytes(sys.ram)}</span><span>${bytes(sys.ram - m.used)} available</span></div>`,
@@ -520,7 +586,7 @@ export function mount(root: HTMLElement, initial: OS): Demo {
     const tone = hex(cat.color);
     if (cat.key === "apps") {
       const groups = new Map<string, LiveProc[]>();
-      for (const p of procs) if (p.app) groups.set(p.app, [...(groups.get(p.app) ?? []), p]);
+      for (const p of liveProcs()) if (p.app) groups.set(p.app, [...(groups.get(p.app) ?? []), p]);
       const apps = [...groups].map(([name, ps]) => ({ name, ps, mem: ps.reduce((a, p) => a + p.mem, 0) * m.appsK })).sort((a, b) => b.mem - a.mem);
       const max = Math.max(1, ...apps.map((a) => a.mem));
       rows = apps
@@ -541,7 +607,7 @@ export function mount(root: HTMLElement, initial: OS): Demo {
         })
         .join("");
     } else if (cat.key === "system") {
-      const ps = procs.filter((p) => !p.app && !p.kernel).sort((a, b) => b.mem - a.mem);
+      const ps = liveProcs().filter((p) => !p.app && !p.kernel).sort((a, b) => b.mem - a.mem);
       const max = Math.max(1, ...ps.map((p) => p.mem));
       rows = ps
         .map((p) => `<div class="hd-lr"><div class="hd-li">${cells([[`<span class="hd-name">${icon("cpu", true)}<span>${esc(p.name)}</span><span class="hd-sm">as ${esc(p.user)}</span></span>`], [dotMeter(p.mem, max, tone), 84], [bytes(p.mem), 72], ["", 96]])}</div></div>`)
@@ -564,13 +630,14 @@ export function mount(root: HTMLElement, initial: OS): Demo {
   }
 
   function gpuPage(): string {
-    const g = sim.last(sim.gpu);
+    const g = sim.gpu, gt = sim.gpuTemp, app = scenarioRunning(), o = sim.owned;
     const head = headCard(
-      `<div class="hd-headline"><span class="big">${pct(g)}</span><span>GPU</span><span>${esc(sys.gpu)}${sys.gpuTemp ? ` · ${gpuTemp().toFixed(0)}°C` : ""}</span>${sys.otherGraphics ? `<span>Also ${esc(sys.otherGraphics)}</span>` : ""}</div>` +
+      `<div class="hd-headline"><span class="big">${pct(g)}</span><span>GPU</span><span>${esc(sys.gpu)}${gt != null ? ` · ${gt.toFixed(0)}°C` : ""}</span>${sys.otherGraphics ? `<span>Also ${esc(sys.otherGraphics)}</span>` : ""}</div>` +
         note(sys.gpuAbout),
       live(),
     );
-    const rows = sys.gpuProcs.map((p, i) => ({ ...p, now: gpuNow[i] ?? p.usage })).sort((a, b) => (st.gpuSort === "usage" ? b.now - a.now : (b.mem ?? 0) - (a.mem ?? 0)));
+    const own = app && o.gpu >= 1 ? [{ pid: app.procs[0].pid, name: app.procs[0].name, usage: 0, now: o.gpu, mem: sys.vram ? sim.vramUsed * 0.7 : null }] : [];
+    const rows = [...own, ...sys.gpuProcs.map((p, i) => ({ ...p, now: gpuNow[i] ?? p.usage }))].sort((a, b) => (st.gpuSort === "usage" ? b.now - a.now : (b.mem ?? 0) - (a.mem ?? 0)));
     const max = Math.max(1, ...rows.map((r) => r.now)), tone = ramp("gpu", 55);
     const list = rows
       .map((p) => {
@@ -584,19 +651,19 @@ export function mount(root: HTMLElement, initial: OS): Demo {
       })
       .join("");
     const tools = sys.vram ? `<div class="hd-tools"><div class="hd-tg">${tb("gsort:usage", "Usage", st.gpuSort === "usage")}${tb("gsort:mem", "Video memory", st.gpuSort === "mem")}</div></div>` : "";
-    const foot = sys.vram ? `<div class="hd-note" style="margin:12px 6px 0">${bytes(vramUsed())} of ${bytes(sys.vram)} video memory</div>` : "";
+    const foot = sys.vram ? `<div class="hd-note" style="margin:12px 6px 0">${bytes(sim.vramUsed)} of ${bytes(sys.vram)} video memory</div>` : "";
     return head + `<div class="hd-pcard">${tools}<div class="hd-lh">${cells([["Process"], ["GPU", 56], ["", 84], ...(sys.vram ? ([["Video memory", 96]] as [string, number][]) : [])])}</div><div class="hd-list">${list}</div>${foot}</div>`;
   }
 
   function tempPage(): string {
-    const hot = sensorNow.reduce((b, v, i) => (v > sensorNow[b] ? i : b), 0);
+    const now = sim.sensors, hot = now.reduce((b, v, i) => (v > now[b] ? i : b), 0);
     const head = headCard(
-      `<div class="hd-headline"><span class="big">${sim.last(sim.temp).toFixed(0)}°C</span><span>hottest ${esc(sys.sensors[hot].label)} at ${sensorNow[hot].toFixed(0)}°C</span></div>`,
+      `<div class="hd-headline"><span class="big">${sim.temp.toFixed(0)}°C</span><span>hottest ${esc(sys.sensors[hot].label)} at ${now[hot].toFixed(0)}°C</span></div>`,
       live(),
     );
     const sensors = sys.sensors
       .map((s, i) => {
-        const v = sensorNow[i], steady = s.hi - s.lo < 4;
+        const v = now[i], steady = s.hi - s.lo < 4;
         return `<div class="hd-lr"><div class="hd-li">${cells([
           [`<span class="hd-name">${icon("thermometer", true)}<span>${esc(s.label)}</span>${s.full && s.full !== s.label ? `<span class="hd-sm">${esc(s.full)}</span>` : ""}</span>`],
           [`<span style="color:${rgba(ramp("temp", v))}">${v.toFixed(0)}°C</span>`, 64],
@@ -606,9 +673,9 @@ export function mount(root: HTMLElement, initial: OS): Demo {
       .join("");
     const fans = sys.fans.length
       ? `<div class="hd-pcard"><b style="font-weight:500">Fans</b><div class="hd-list" style="margin-top:12px">${sys.fans
-          .map((f) => {
-            const rpm = Math.round(f.rpm + (sim.last(sim.temp) - 55) * 40);
-            return `<div class="hd-lr"><div class="hd-li">${cells([[`<span class="hd-name">${icon("fan", true)}<span>${esc(f.label)}</span><span class="hd-sm">driven at ${f.duty}%</span></span>`], [`${rpm} rpm`, 96]])}</div></div>`;
+          .map((f, i) => {
+            const live = sim.snap.temperature.fans[i], rpm = live?.rpm ?? f.rpm, duty = live?.duty ?? f.duty;
+            return `<div class="hd-lr"><div class="hd-li">${cells([[`<span class="hd-name">${icon("fan", true)}<span>${esc(f.label)}</span><span class="hd-sm">driven at ${duty.toFixed(0)}%</span></span>`], [`${rpm} rpm`, 96]])}</div></div>`;
           })
           .join("")}</div></div>`
       : "";
@@ -617,13 +684,13 @@ export function mount(root: HTMLElement, initial: OS): Demo {
 
   function networkPage(): string {
     const head = headCard(
-      `<div class="hd-headline"><span class="big">${rate(sim.last(sim.rx))}</span><span>down</span><span>${rate(sim.last(sim.tx))} up</span></div>` +
-        note(`${bytes(sim.rxTotal)} down and ${bytes(sim.txTotal)} up since boot`),
+      `<div class="hd-headline"><span class="big">${rate(sim.rx)}</span><span>down</span><span>${rate(sim.tx)} up</span></div>` +
+        note(`${bytes(sim.snap.network.rx_total)} down and ${bytes(sim.snap.network.tx_total)} up since boot`),
       live(),
     );
     if (!sys.netProcs) return head + `<div class="hd-pcard"><div class="hd-empty">${esc(sys.netAbout)}</div></div>`;
     const k = st.netSort === "now" ? "now" : "total";
-    const rows = [...net].sort((a, b) => b[k][0] + b[k][1] - (a[k][0] + a[k][1]));
+    const rows = [...(scNet ? [scNet] : []), ...net].sort((a, b) => b[k][0] + b[k][1] - (a[k][0] + a[k][1]));
     const max = Math.max(1, ...rows.map((r) => r[k][0])), tone = ramp("down", 0.5);
     const fmt = (v: number) => (k === "now" ? rate(v) : bytes(v));
     const list = rows
@@ -646,13 +713,13 @@ export function mount(root: HTMLElement, initial: OS): Demo {
   }
 
   function diskPage(): string {
-    const used = diskUsed(), total = sys.disk.total;
+    const used = sim.diskUsed, total = sys.disk.total;
     const head =
       headCard(
         `<div class="hd-headline"><span class="big">${bytes(used)}</span><span>of ${bytes(total)} used</span><span>${bytes(total - used)} free</span></div>`,
         `<div class="hd-status">${icon("check", true)}Measured ${sys.disk.drive === "/" ? "/" : esc(sys.disk.drive)}</div>`,
       ).replace(/<\/div>$/, "") + `<div class="hd-barc"><canvas data-c="diskbar"></canvas></div></div>`;
-    const sizes = cats.map((c) => c.items.reduce((a, i) => a + i.size, 0));
+    const sizes = cats.map(categorySize);
     const side = `<div class="hd-pcard side" style="width:360px"><div class="hd-subhead">Categories</div>${cats
       .map((c, i) => `<button class="hd-cat${st.diskCat === i ? " on" : ""}" data-act="diskcat:${i}" data-hover="${i}"><span class="hd-sw" style="background:${c.color}"></span><span class="n">${c.name}</span><span class="v">${bytes(sizes[i])}</span></button>`)
       .join("")}</div>`;
@@ -669,8 +736,10 @@ export function mount(root: HTMLElement, initial: OS): Demo {
       action || flagged.length
         ? `<div class="hd-action"><span class="junk">${flagged.length ? `${bytes(flaggedSize)} probably not needed` : ""}</span>${action}</div>`
         : "";
-    const items = cat.items.filter((i) => !st.junkOnly || i.tag === "junk" || i.tag === "unused").sort((a, b) => b.size - a.size);
-    const max = Math.max(1, ...items.map((i) => i.size)), tone = hex(cat.color);
+    // The download in progress lands in Downloads.
+    const sizeOf = (it: DiskCategory["items"][number]) => it.size + (isDownloads(it) ? sim.downloaded : 0);
+    const items = cat.items.filter((i) => !st.junkOnly || i.tag === "junk" || i.tag === "unused").sort((a, b) => sizeOf(b) - sizeOf(a));
+    const max = Math.max(1, ...items.map(sizeOf)), tone = hex(cat.color);
     const list = items
       .map((it) => {
         const i = cat.items.indexOf(it), id = `d${st.diskCat}:${i}`;
@@ -684,14 +753,14 @@ export function mount(root: HTMLElement, initial: OS): Demo {
         const why = [it.reason ? esc(it.reason) : "", it.mostly ? `└ mostly in ${esc(it.mostly[0])} · ${bytes(it.mostly[1])}` : ""].filter(Boolean);
         const ex =
           st.picked === id
-            ? `<div class="hd-ex">${why.map((w) => `<span>${w}</span>`).join("")}<span>${bytes(it.size)} · ${pct((it.size / total) * 100)} of the disk</span></div>`
+            ? `<div class="hd-ex">${why.map((w) => `<span>${w}</span>`).join("")}<span>${bytes(sizeOf(it))} · ${pct((sizeOf(it) / total) * 100)} of the disk</span></div>`
             : why.length
               ? `<div class="hd-ex"><span class="why">${why[0]}</span></div>`
               : "";
         return `<div class="hd-lr${st.picked === id ? " picked" : ""}" data-act="pick:${id}"><div class="hd-li">${cells([
           [`<span class="hd-name">${icon(it.folder ? "folder" : "file", true)}<span>${esc(it.name)}</span>${tag}</span>`],
-          [dotMeter(it.size, max, tone), 84],
-          [bytes(it.size), 72],
+          [dotMeter(sizeOf(it), max, tone), 84],
+          [bytes(sizeOf(it)), 72],
           [`<span class="hd-m">${ago(it.age)}</span>`, 84],
           [`<span class="hd-acts">${act}</span>`, 128],
         ])}</div>${ex}</div>`;
@@ -709,9 +778,9 @@ export function mount(root: HTMLElement, initial: OS): Demo {
       st.check === "looking"
         ? `<div class="hd-aside">${icon("loader", true).replace('class="i s"', 'class="i s hd-spin"')}Looking for a new version…</div>`
         : st.check === "done"
-          ? `<div class="hd-aside">${icon("check", true)}Holtty 0.1.0 is the newest version.</div>`
+          ? `<div class="hd-aside">${icon("check", true)}${opts.version ? `Holtty ${esc(opts.version)} is` : "You have"} the newest version.</div>`
           : `<div class="hd-aside">${icon("info", true)}Holtty looks for a new version once it has started, then every six hours.</div>`;
-    return `<div style="display:flex;flex-direction:column;align-items:center;gap:6px;padding:12px 0 4px;text-align:center"><img src="/favicon.svg" width="56" height="56" alt="" style="border-radius:12px;margin-bottom:6px"/><b style="font-size:16px;font-weight:600">Holtty</b><span class="hd-m">Version 0.1.0</span><span class="hd-m hd-12">CPU, memory, GPU, temperature, storage and network as dot-matrix graphs.</span><div style="display:flex;gap:8px;margin-top:10px"><a class="hd-tb" href="https://github.com/TechOctopus/holtty" target="_blank" rel="noopener" style="text-decoration:none">${icon("source", true)}Source on GitHub</a><a class="hd-tb" href="https://github.com/TechOctopus/holtty/releases" target="_blank" rel="noopener" style="text-decoration:none">${icon("download", true)}All releases</a></div></div><div class="hd-pcard"><b style="font-weight:500">Updates</b><div class="hd-12" style="margin:10px 0 12px">${status}</div>${tb("check", `${icon("refresh", true)}Check for updates`)}</div>`;
+    return `<div style="display:flex;flex-direction:column;align-items:center;gap:6px;padding:12px 0 4px;text-align:center"><img src="/favicon.svg" width="56" height="56" alt="" style="border-radius:12px;margin-bottom:6px"/><b style="font-size:16px;font-weight:600">Holtty</b>${opts.version ? `<span class="hd-m">Version ${esc(opts.version)}</span>` : ""}<span class="hd-m hd-12">CPU, memory, GPU, temperature, storage and network as dot-matrix graphs.</span><div style="display:flex;gap:8px;margin-top:10px"><a class="hd-tb" href="https://github.com/TechOctopus/holtty" target="_blank" rel="noopener" style="text-decoration:none">${icon("source", true)}Source on GitHub</a><a class="hd-tb" href="https://github.com/TechOctopus/holtty/releases" target="_blank" rel="noopener" style="text-decoration:none">${icon("download", true)}All releases</a></div></div><div class="hd-pcard"><b style="font-weight:500">Updates</b><div class="hd-12" style="margin:10px 0 12px">${status}</div>${tb("check", `${icon("refresh", true)}Check for updates`)}</div>`;
   }
 
   function renderPage() {
@@ -810,13 +879,18 @@ export function mount(root: HTMLElement, initial: OS): Demo {
         later(() => st.armed?.id === arg && st.armed.until <= Date.now() && ((st.armed = null), renderPage()), 5050);
         break;
       case "quit": {
-        const p = procs.find((x) => x.pid === +arg);
+        const p = liveProcs().find((x) => x.pid === +arg);
         if (!p) break;
         const id = `p${p.pid}`;
         st.armed = null;
         st.going.add(id);
         later(() => {
-          procs = procs.filter((x) => x !== p);
+          // Quitting the scenario's app ends the scenario; its load and memory wind down in the core.
+          if (p.scenario) endScenario();
+          else {
+            procs = procs.filter((x) => x.pid !== p.pid);
+            sim.giveBack(p.mem);
+          }
           st.going.delete(id);
           if (st.picked === id) st.picked = null;
           st.msg = `Quit ${p.name}: about ${bytes(p.mem)} back.`;
@@ -825,13 +899,15 @@ export function mount(root: HTMLElement, initial: OS): Demo {
         break;
       }
       case "quitapp": {
-        const id = `a:${arg}`, gone = procs.filter((x) => x.app === arg), back = gone.reduce((s, p) => s + p.mem, 0);
+        const id = `a:${arg}`, gone = liveProcs().filter((x) => x.app === arg), back = gone.reduce((s, p) => s + p.mem, 0);
         st.armed = null;
         st.going.add(id);
         later(() => {
+          if (gone.some((p) => p.scenario)) endScenario();
+          const mine = gone.filter((p) => !p.scenario);
           procs = procs.filter((x) => x.app !== arg);
+          sim.giveBack(mine.reduce((s, p) => s + p.mem, 0));
           st.going.delete(id);
-          sim.memUsed = Math.max(sys.ram * 0.2, sim.memUsed - back);
           st.msg = `Quit ${arg}: about ${bytes(back)} back.`;
           renderPage();
         }, 900);
@@ -842,6 +918,7 @@ export function mount(root: HTMLElement, initial: OS): Demo {
         st.armed = null;
         if (f) {
           files = files.filter((x) => x !== f);
+          sim.setFiles(files.reduce((a, x) => a + x.size, 0));
           st.msg = `Deleted ${f.name} (${bytes(f.size)}).`;
         }
         break;
@@ -853,6 +930,7 @@ export function mount(root: HTMLElement, initial: OS): Demo {
           cat.items = cat.items.filter((x) => x !== it);
           const trash = cats.find((c) => c.name === "Trash")!;
           trash.items.push({ ...it, name: it.name.replace(/^.*[\\/](?=[^\\/]+[\\/]?$)/, ""), tag: undefined, reason: undefined, mostly: undefined, age: 0 });
+          sim.setDisk(diskParts());
           st.picked = null;
           st.msg = `Moved ${it.name} (${bytes(it.size)}) to the ${sys.trashName}. Empty the ${sys.trashName} to get the space back.`;
         }
@@ -863,6 +941,7 @@ export function mount(root: HTMLElement, initial: OS): Demo {
         const cat = cats[st.diskCat], freed = cat.items.reduce((a, i) => a + i.size, 0);
         st.armed = null;
         cat.items = [];
+        sim.setDisk(diskParts());
         st.msg = verb === "empty" ? `Deleted ${sys.trashName} (${bytes(freed)}).` : `${cat.name}: ${bytes(freed)} cleared.`;
         update();
         break;
@@ -939,32 +1018,56 @@ export function mount(root: HTMLElement, initial: OS): Demo {
   // ---------- Clocks ----------
 
   const sampler = window.setInterval(() => {
-    if (!visible || document.hidden) return;
+    if (!core || !visible || document.hidden) return;
     sim.step();
     jitter();
     update();
     if (st.page && st.page !== "about") renderPage();
   }, SAMPLE_MS);
-  const framer = window.setInterval(() => visible && !document.hidden && draw(), FRAME_MS);
+  const framer = window.setInterval(() => core && visible && !document.hidden && draw(), FRAME_MS);
   const io = new IntersectionObserver(([e]) => (visible = e.isIntersecting), { rootMargin: "100px" });
   io.observe(root);
   const ro = new ResizeObserver(() => fit());
   ro.observe(root);
 
-  resetData();
-  jitter();
-  build();
+  // The core is fetched once per page; until it arrives the stage keeps the window's place.
+  let gone = false;
+  fit();
+  loadCore().then(
+    (module) => {
+      if (gone) return;
+      core = module;
+      resetData();
+      jitter();
+      build();
+    },
+    (err) => {
+      if (gone) return;
+      console.error(err);
+      stage.insertAdjacentHTML("beforeend", `<div class="hd-failed">The live demo could not load. Reload the page to try again.</div>`);
+    },
+  );
 
   return {
     setOS(next) {
       if (next === os) return;
       os = next;
+      if (!core) return;
       resetData();
       jitter();
       tip.remove();
       build();
     },
+    setScenario(key) {
+      setScenario(key);
+      if (!core) return;
+      jitter();
+      update();
+      if (st.page && st.page !== "about") renderPage();
+    },
     destroy() {
+      gone = true;
+      sim?.free();
       window.clearInterval(sampler);
       window.clearInterval(framer);
       timers.forEach((t) => window.clearTimeout(t));

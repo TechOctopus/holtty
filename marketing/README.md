@@ -9,15 +9,19 @@ npm ci
 npm run dev       # http://localhost:4321
 npm run build     # type-check, then build into dist/
 npm run og        # redraw public/og.png, the link preview image (needs ImageMagick)
+npm run wasm      # rebuild the demo's core, src/lib/demo/holtty_web.wasm (needs Rust and wasm32-unknown-unknown)
 ```
 
 ## How it fits together
 
 - `src/pages/index.astro` is the page. The demo (`src/components/Demo.tsx`) is the only React that runs in the
   browser, and only once it scrolls into view.
-- `src/lib/demo/` is the demo itself: a copy of the app with simulated readings, in plain DOM and canvas. Its
-  colours come from `crates/holtty-core/src/ramp.rs` and its names and limits per system from the app; when the
-  app changes what a page shows, change `src/lib/demo/data.ts` too.
+- `src/lib/demo/` is the demo itself: a copy of the app in plain DOM and canvas. Its readings come from
+  `holtty_web.wasm`, Holtty's own core built for WebAssembly from `crates/holtty-web`: a simulator plays the
+  scenario picked above the window (a build, a game, a leak…) on the machine in `data.ts`, and holtty-core keeps
+  the history, words the overview's cards and lays out their dots, as in the app. The `.wasm` is committed, so
+  Vercel needs no Rust: after changing `crates/holtty-core` or `crates/holtty-web`, run `npm run wasm` and commit
+  it. When the app changes what a page shows, change `src/lib/demo/data.ts` too.
 - `src/layouts/Layout.astro` names the visitor's system on `<html data-os>` before the first paint, and CSS shows
   the matching download button. Phones get every system.
 - `src/lib/release.ts` reads the latest release from GitHub at build time for the version and the download

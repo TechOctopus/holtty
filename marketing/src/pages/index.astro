@@ -10,9 +10,11 @@ import Logo from "@/components/Logo.astro";
 import Support from "@/components/Support";
 import Layout from "@/layouts/Layout.astro";
 import { PLATFORMS } from "@/lib/platform";
-import { latestRelease, REPO_URL } from "@/lib/release";
+import { latestRelease, REPO_URL, sourceVersion } from "@/lib/release";
 
 const release = await latestRelease();
+// The demo's About page shows the version people download; the source's version stands in without GitHub.
+const appVersion = release.version ?? sourceVersion();
 
 const title = "Holtty";
 const description =
@@ -87,12 +89,12 @@ const heading = "font-display text-[clamp(36px,6vw,52px)] leading-none font-extr
       <div class="mb-2 max-w-xl">
         <h2 id="try-title" class={heading}>Try it</h2>
         <p class="mt-3 text-muted-foreground">
-          This is Holtty with simulated readings. Click a card to open its page; Esc goes back. Switch systems to see how it looks on
-          each.
+          This is Holtty itself: its core, compiled to WebAssembly, draws every card from simulated readings. Pick what the machine is
+          doing, click a card to open its page (Esc goes back), and switch systems to see how it looks on each.
         </p>
       </div>
       <div>
-        <Demo client:visible />
+        <Demo client:visible version={appVersion} />
       </div>
     </section>
 

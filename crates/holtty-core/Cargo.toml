@@ -8,23 +8,26 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-default = ["nvidia"]
+default = ["sample", "nvidia"]
+# Reading the real machine (the Sampler, processes, drives, disk usage). Without it the crate is the snapshot
+# types, history, view text and dot-matrix layout only, and builds for WebAssembly.
+sample = ["dep:sysinfo", "dep:libc", "dep:windows-sys"]
 # NVIDIA GPUs through NVML, loaded at run time (no link-time dependency on the driver).
-nvidia = []
+nvidia = ["sample"]
 
 [dependencies]
-sysinfo = { workspace = true, features = ["component", "disk", "network", "system", "user"] }
+sysinfo = { workspace = true, optional = true, features = ["component", "disk", "network", "system", "user"] }
 serde.workspace = true
 
 # Linux reads GPUs directly from /sys/class/drm + pci.ids + NVML, avoiding sysinfo's Vulkan GPU backend.
 [target.'cfg(not(target_os = "linux"))'.dependencies]
-sysinfo = { workspace = true, features = ["gpu"] }
+sysinfo = { workspace = true, optional = true, features = ["gpu"] }
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+libc = { version = "0.2", optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_ProcessStatus", "Win32_Foundation", "Win32_UI_Shell", "Win32_System_LibraryLoader"] }
+windows-sys = { version = "0.61", optional = true, features = ["Win32_System_ProcessStatus", "Win32_Foundation", "Win32_UI_Shell", "Win32_System_LibraryLoader"] }
 
 [dev-dependencies]
 serde_json.workspace = true

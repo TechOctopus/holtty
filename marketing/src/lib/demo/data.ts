@@ -1,5 +1,6 @@
-// What the demo shows on each system. The readings are made up; the names, sources, texts and limits are
-// the app's (crates/holtty-app/src/pages, crates/holtty-core).
+// What the demo shows on each system. The readings are made up (crates/holtty-web simulates them from the
+// hardware below); the names, sources, texts and limits are the app's (crates/holtty-app/src/pages,
+// crates/holtty-core). The whole SystemData goes to the WebAssembly core as JSON, so keep its field names.
 
 import type { OS } from "@/lib/platform";
 
@@ -41,18 +42,23 @@ export interface DiskCategory {
 
 export interface SystemData {
   font: string;
+  host: string;
+  osName: string;
   cpuModel: string;
-  cores: string;
   threads: number;
+  physicalCores: number | null;
+  /** Performance and efficiency cores (Apple silicon). */
+  coreSplit: [number, number] | null;
   ghz: number | null;
   loadAverage: boolean;
   ram: number;
   swap: number;
   /** The Memory card's colours, by platform; null colours it by the MEM ramp. */
-  memSegments: { name: string; color: string; share: number }[] | null;
+  memSegments: { name: string; kind: "apps" | "kernel" | "compressed" | "files"; color: string }[] | null;
   /** RAM disks such as /tmp; Linux only. */
   filesInRam: { name: string; size: number; folder: boolean; age: number }[] | null;
   gpu: string;
+  gpuVendor: string;
   vram: number | null;
   gpuTemp: boolean;
   otherGraphics: string | null;
@@ -60,7 +66,10 @@ export interface SystemData {
   gpuProcs: { pid: number; name: string; usage: number; mem: number | null }[];
   /** Per-core temperatures (Linux) or named sensors. */
   perCoreTemps: boolean;
-  sensors: { label: string; full?: string; base: number; lo: number; hi: number }[];
+  /** `lo`–`hi`: idle to sustained full load. `on`: what warms it. The first on the CPU leads the card. */
+  sensors: { label: string; full?: string; lo: number; hi: number; on: "cpu" | "gpu" | "case" }[];
+  /** The CPU die, °C, idle and under sustained full load. */
+  heat: { idle: number; full: number };
   fans: { label: string; rpm: number; duty: number }[];
   iface: string;
   netAbout: string;
@@ -76,20 +85,24 @@ const home = { mac: "~", win: "C:\\Users\\alex", linux: "~" };
 export const SYSTEM_DATA: Record<OS, SystemData> = {
   mac: {
     font: '-apple-system,BlinkMacSystemFont,"SF Pro Text","Geist Variable",system-ui,sans-serif',
+    host: "alex-macbook-air",
+    osName: "macOS 15.4 Sequoia",
     cpuModel: "Apple M2",
-    cores: "4P + 4E cores",
     threads: 8,
+    physicalCores: 8,
+    coreSplit: [4, 4],
     ghz: null,
     loadAverage: true,
     ram: 16 * GiB,
     swap: 2 * GiB,
     memSegments: [
-      { name: "App memory", color: "#569cff", share: 0.62 },
-      { name: "Wired", color: "#f06078", share: 0.24 },
-      { name: "Compressed", color: "#aa7eff", share: 0.14 },
+      { name: "App memory", kind: "apps", color: "#569cff" },
+      { name: "Wired", kind: "kernel", color: "#f06078" },
+      { name: "Compressed", kind: "compressed", color: "#aa7eff" },
     ],
     filesInRam: null,
     gpu: "Apple M2",
+    gpuVendor: "Apple",
     vram: null,
     gpuTemp: false,
     otherGraphics: null,
@@ -102,12 +115,13 @@ export const SYSTEM_DATA: Record<OS, SystemData> = {
     ],
     perCoreTemps: false,
     sensors: [
-      { label: "CPU", full: "PMU tdie1", base: 52, lo: 41, hi: 74 },
-      { label: "GPU", full: "PMU tdev2", base: 46, lo: 38, hi: 63 },
-      { label: "SSD", full: "NAND CH0 temp", base: 39, lo: 36, hi: 42 },
-      { label: "Battery", full: "gas gauge battery", base: 31, lo: 30, hi: 32 },
-      { label: "Memory", full: "PMU tdev5", base: 44, lo: 39, hi: 55 },
+      { label: "CPU", full: "PMU tdie1", lo: 41, hi: 94, on: "cpu" },
+      { label: "GPU", full: "PMU tdev2", lo: 38, hi: 78, on: "gpu" },
+      { label: "SSD", full: "NAND CH0 temp", lo: 36, hi: 47, on: "case" },
+      { label: "Battery", full: "gas gauge battery", lo: 30, hi: 36, on: "case" },
+      { label: "Memory", full: "PMU tdev5", lo: 39, hi: 62, on: "case" },
     ],
+    heat: { idle: 41, full: 94 },
     fans: [],
     iface: "en0",
     netAbout: "Bytes on each process's connections, TCP and UDP, as nettop counts them.",
@@ -141,9 +155,12 @@ export const SYSTEM_DATA: Record<OS, SystemData> = {
   },
   win: {
     font: '"Segoe UI Variable Text","Segoe UI","Geist Variable",system-ui,sans-serif',
+    host: "ALEX-LAPTOP",
+    osName: "Windows 11 Home 24H2",
     cpuModel: "Intel Core i7-1165G7",
-    cores: "4 cores · 8 threads",
     threads: 8,
+    physicalCores: 4,
+    coreSplit: null,
     ghz: 2.8,
     loadAverage: false,
     ram: 16 * GiB,
@@ -151,6 +168,7 @@ export const SYSTEM_DATA: Record<OS, SystemData> = {
     memSegments: null,
     filesInRam: null,
     gpu: "GeForce RTX 3050 Laptop GPU",
+    gpuVendor: "NVIDIA",
     vram: 4 * GiB,
     gpuTemp: true,
     otherGraphics: "Intel Iris Xe Graphics",
@@ -163,10 +181,11 @@ export const SYSTEM_DATA: Record<OS, SystemData> = {
     ],
     perCoreTemps: false,
     sensors: [
-      { label: "CPU", full: "ACPI thermal zone TZ00", base: 58, lo: 44, hi: 81 },
-      { label: "GPU", full: "GeForce RTX 3050 Laptop GPU", base: 47, lo: 39, hi: 63 },
-      { label: "NVMe SSD", full: "Samsung SSD 980 1TB", base: 43, lo: 40, hi: 46 },
+      { label: "CPU", full: "ACPI thermal zone TZ00", lo: 44, hi: 90, on: "cpu" },
+      { label: "GPU", full: "GeForce RTX 3050 Laptop GPU", lo: 39, hi: 84, on: "gpu" },
+      { label: "NVMe SSD", full: "Samsung SSD 980 1TB", lo: 40, hi: 52, on: "case" },
     ],
+    heat: { idle: 44, full: 90 },
     fans: [],
     iface: "Wi-Fi",
     netAbout: "This system does not tell Holtty which process uses the network.",
@@ -191,17 +210,20 @@ export const SYSTEM_DATA: Record<OS, SystemData> = {
   },
   linux: {
     font: '"IBM Plex Sans",Ubuntu,Cantarell,"Noto Sans","Geist Variable",system-ui,sans-serif',
+    host: "alex-thinkpad",
+    osName: "Ubuntu 24.04.2 LTS",
     cpuModel: "Intel Core i7-7700HQ",
-    cores: "4 cores · 8 threads",
     threads: 8,
+    physicalCores: 4,
+    coreSplit: null,
     ghz: 2.2,
     loadAverage: true,
     ram: 15.5 * GiB,
     swap: 4 * GiB,
     memSegments: [
-      { name: "Apps", color: "#569cff", share: 0.68 },
-      { name: "Files in RAM", color: "#ffac40", share: 0.07 },
-      { name: "Kernel", color: "#f06078", share: 0.25 },
+      { name: "Apps", kind: "apps", color: "#569cff" },
+      { name: "Files in RAM", kind: "files", color: "#ffac40" },
+      { name: "Kernel", kind: "kernel", color: "#f06078" },
     ],
     filesInRam: [
       { name: "/tmp/rust-analyzer-proc-macro/", size: 312 * MiB, folder: true, age: 0 },
@@ -210,6 +232,7 @@ export const SYSTEM_DATA: Record<OS, SystemData> = {
       { name: "/run/user/1000/doc/", size: 4 * MiB, folder: true, age: 1 },
     ],
     gpu: "GeForce GTX 1050",
+    gpuVendor: "NVIDIA",
     vram: 4 * GiB,
     gpuTemp: true,
     otherGraphics: "HD Graphics 630",
@@ -223,14 +246,15 @@ export const SYSTEM_DATA: Record<OS, SystemData> = {
     ],
     perCoreTemps: true,
     sensors: [
-      { label: "Package id 0", full: "coretemp Package id 0", base: 61, lo: 46, hi: 82 },
-      { label: "Core 0", full: "coretemp Core 0", base: 60, lo: 45, hi: 80 },
-      { label: "Core 1", full: "coretemp Core 1", base: 59, lo: 44, hi: 79 },
-      { label: "Core 2", full: "coretemp Core 2", base: 58, lo: 46, hi: 81 },
-      { label: "Core 3", full: "coretemp Core 3", base: 61, lo: 45, hi: 80 },
-      { label: "acpitz", full: "acpitz temp1", base: 52, lo: 50, hi: 55 },
-      { label: "nvme Composite", base: 39, lo: 36, hi: 42 },
+      { label: "Package id 0", full: "coretemp Package id 0", lo: 46, hi: 93, on: "cpu" },
+      { label: "Core 0", full: "coretemp Core 0", lo: 45, hi: 91, on: "cpu" },
+      { label: "Core 1", full: "coretemp Core 1", lo: 44, hi: 90, on: "cpu" },
+      { label: "Core 2", full: "coretemp Core 2", lo: 46, hi: 92, on: "cpu" },
+      { label: "Core 3", full: "coretemp Core 3", lo: 45, hi: 91, on: "cpu" },
+      { label: "acpitz", full: "acpitz temp1", lo: 50, hi: 58, on: "case" },
+      { label: "nvme Composite", lo: 36, hi: 48, on: "case" },
     ],
+    heat: { idle: 46, full: 93 },
     fans: [{ label: "Fan", rpm: 2400, duty: 38 }],
     iface: "eno1",
     netAbout:
@@ -316,3 +340,68 @@ export function diskCategories(os: OS): DiskCategory[] {
     C("Trash", "#ef4444", "Things you have already deleted.", [f(os === "mac" ? "~/.Trash/" : os === "win" ? "C:\\$Recycle.Bin\\" : "~/.local/share/Trash/", 3.6, 6)]),
   ];
 }
+
+/** What the demo can show the machine doing; the order is the WebAssembly core's (crates/holtty-web/src/sim.rs). */
+export const SCENARIOS = [
+  { key: "everyday", label: "Everyday", blurb: "Browsing, chat and music: short bursts on a quiet machine." },
+  { key: "build", label: "Build", blurb: "A release build: crates download, every core compiles, then one core links." },
+  { key: "gaming", label: "Gaming", blurb: "The GPU flat out, two busy game threads and a loading screen every few minutes." },
+  { key: "call", label: "Video call", blurb: "Video in both directions, with the encoder on the GPU." },
+  { key: "download", label: "Download", blurb: "A big download at full speed, filling the disk as it lands." },
+  { key: "leak", label: "Memory leak", blurb: "An app leaks until the system swaps, then it is closed and memory comes back." },
+] as const;
+export type ScenarioKey = (typeof SCENARIOS)[number]["key"];
+
+/** The process a scenario runs, with its share of the scenario's CPU and memory. */
+export interface ScenarioProc {
+  pid: number;
+  name: string;
+  cmd: string;
+  share: number;
+  threads: number;
+}
+/** The app behind a scenario: who the processes, GPU and network pages say is busy. */
+export interface ScenarioApp {
+  app: string;
+  procs: ScenarioProc[];
+}
+
+export function scenarioApp(os: OS, key: ScenarioKey): ScenarioApp | null {
+  const exe = (n: string) => (os === "win" ? `${n}.exe` : n);
+  const proj = os === "win" ? "C:\\Users\\alex\\source\\repos\\holtty" : "~/projects/holtty";
+  switch (key) {
+    case "everyday":
+      return null;
+    case "build":
+      return {
+        app: "cargo",
+        procs: [
+          { pid: 30411, name: exe("rustc"), cmd: `${exe("rustc")} --crate-name holtty_core --edition=2024 -C opt-level=3 -C lto=fat`, share: 0.9, threads: sysThreads(os) + 2 },
+          { pid: 30388, name: exe("cargo"), cmd: `${exe("cargo")} build --release (in ${proj})`, share: 0.1, threads: 12 },
+        ],
+      };
+    case "gaming":
+      return {
+        app: "Hollow Orbit",
+        procs: [
+          { pid: 41207, name: os === "mac" ? "Hollow Orbit" : os === "win" ? "HollowOrbit.exe" : "HollowOrbit.x86_64", cmd: os === "mac" ? "/Applications/Hollow Orbit.app/Contents/MacOS/Hollow Orbit" : os === "win" ? '"C:\\Program Files (x86)\\Steam\\steamapps\\common\\Hollow Orbit\\HollowOrbit.exe"' : "~/.local/share/Steam/steamapps/common/Hollow Orbit/HollowOrbit.x86_64", share: 0.94, threads: 58 },
+          { pid: 41190, name: os === "mac" ? "steam_osx" : exe("steam"), cmd: os === "win" ? '"C:\\Program Files (x86)\\Steam\\steam.exe"' : "steam -silent", share: 0.06, threads: 40 },
+        ],
+      };
+    case "call":
+      return {
+        app: "Zoom",
+        procs: [{ pid: 38820, name: os === "mac" ? "zoom.us" : os === "win" ? "Zoom.exe" : "zoom", cmd: os === "mac" ? "/Applications/zoom.us.app/Contents/MacOS/zoom.us" : os === "win" ? "C:\\Users\\alex\\AppData\\Roaming\\Zoom\\bin\\Zoom.exe" : "/opt/zoom/zoom", share: 1, threads: 64 }],
+      };
+    case "download":
+      return os === "mac"
+        ? { app: "App Store", procs: [{ pid: 36104, name: "appstoreagent", cmd: "/System/Library/PrivateFrameworks/AppStoreDaemon.framework/Support/appstoreagent", share: 1, threads: 14 }] }
+        : { app: "Steam", procs: [{ pid: 36104, name: exe("steam"), cmd: os === "win" ? '"C:\\Program Files (x86)\\Steam\\steam.exe"' : "/usr/lib/steam/steam", share: 1, threads: 72 }] };
+    case "leak":
+      return {
+        app: "Node.js",
+        procs: [{ pid: 35517, name: exe("node"), cmd: `${exe("node")} --inspect server.js (in ${proj}${os === "win" ? "\\" : "/"}site)`, share: 1, threads: 11 }],
+      };
+  }
+}
+const sysThreads = (os: OS) => SYSTEM_DATA[os].threads;

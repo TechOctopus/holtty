@@ -1,0 +1,18 @@
+[package]
+name = "holtty-web"
+description = "The website's live demo: made-up readings in scenarios, laid out and worded by holtty-core, built for WebAssembly"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Only the data, history, view text and dot-matrix layout: no machine reading, so it builds for wasm32.
+holtty-core = { path = "../holtty-core", default-features = false }
+serde.workspace = true
+serde_json.workspace = true

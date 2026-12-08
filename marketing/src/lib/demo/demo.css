@@ -10,6 +10,17 @@
 .hd-stage[style*="--hd-stage-h"] {
   aspect-ratio: auto;
 }
+/* Shown in the window's place when the WebAssembly core could not load. */
+.hd-failed {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  color: #a1a1a1;
+  font-size: 14px;
+}
 
 .hd-win {
   --bg: #000;

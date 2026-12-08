@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/holtty-core", "crates/holtty-cli", "crates/holtty-app"]
+members = ["crates/holtty-core", "crates/holtty-cli", "crates/holtty-app", "crates/holtty-web"]
 default-members = ["crates/holtty-core", "crates/holtty-cli"]
 
 [workspace.package]
@@ -39,6 +39,14 @@ opt-level = 3
 
 [profile.release.package.blade-graphics]
 opt-level = 3
+
+# The website's demo (crates/holtty-web), built for wasm32: small over fast, since it does little work a second.
+[profile.wasm]
+inherits = "release"
+opt-level = "s"
+
+[profile.wasm.package."*"]
+opt-level = "s"
 
 # gpui 0.2.2 → zed-async-tar → xattr 0.2.3 uses libc::ENOATTR, which newer libc removed on Linux.
 # Drop this once gpui moves to xattr 1.x.

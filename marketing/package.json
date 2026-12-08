@@ -7,7 +7,8 @@
     "build": "astro check && astro build",
     "preview": "astro preview",
     "check": "astro check",
-    "og": "node scripts/og.mjs"
+    "og": "node scripts/og.mjs",
+    "wasm": "cargo build -p holtty-web --target wasm32-unknown-unknown --profile wasm && cp ../target/wasm32-unknown-unknown/wasm/holtty_web.wasm src/lib/demo/holtty_web.wasm"
   },
   "dependencies": {
     "@astrojs/react": "^7.1.9",

@@ -1,6 +1,8 @@
 // The latest release, read once at build time. The release workflow redeploys the site after publishing,
 // so the version and links stay current without asking GitHub on every visit.
 
+import { readFileSync } from "node:fs";
+
 import { PLATFORMS, SYSTEMS, type OS } from "./platform";
 
 export const REPO = "TechOctopus/holtty";
@@ -67,5 +69,14 @@ export async function latestRelease(): Promise<Release> {
       downloads: each((os) => stable(PLATFORMS[os].suffix)),
       alts: each((os) => (altSuffix(os) ? stable(altSuffix(os)!) : null)),
     };
+  }
+}
+
+/** The version in the workspace's Cargo.toml, for when GitHub could not be reached. The build runs in marketing/. */
+export function sourceVersion(): string | null {
+  try {
+    return readFileSync("../Cargo.toml", "utf8").match(/^version\s*=\s*"([^"]+)"/m)?.[1] ?? null;
+  } catch {
+    return null;
   }
 }

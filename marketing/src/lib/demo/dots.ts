@@ -1,7 +1,7 @@
 // The app's dot matrix (crates/holtty-app/src/dots.rs, holtty-core/src/matrix.rs) on a canvas:
 // the same 9 px grid, the same dot kinds and the same twinkle, so a graph here looks like one there.
 
-import { hex, rampMax, ramp, rgba, spark, type RampName, type Rgb } from "@/lib/color";
+import { hex, rgba, spark, type Rgb } from "@/lib/color";
 
 export const CELL = 9;
 const R = Math.max(1, Math.round(CELL * 0.24 * 2) / 2); // 2
@@ -48,93 +48,26 @@ function sparkDot(ctx: CanvasRenderingContext2D, x: number, y: number, c: Rgb, p
   circle(ctx, x, y, R, tone, edge ? a : 0.85 * a);
 }
 
-/** A lit dot: dim, bright or a spark, by its hash. */
-function lit(ctx: CanvasRenderingContext2D, x: number, y: number, c: Rgb, s: number, phase: number, time: number) {
-  if (s < 0.5) circle(ctx, x, y, R, c, 0.4);
-  else if (s < 0.88) circle(ctx, x, y, R, c, 0.85);
-  else sparkDot(ctx, x, y, c, phase, false, time);
-}
-
-export interface Series {
-  /** One value per column, or null where there is no data yet. */
-  values: (number | null)[];
-  /** The id of the first column, so sparks stay with their slot of time while the graph scrolls. */
-  firstId: number;
-}
-
-/** A time graph: columns of lit dots from the bottom, coloured by row. */
-export function graph(ctx: CanvasRenderingContext2D, w: number, h: number, s: Series, rampName: RampName, max: number, time: number) {
-  const cols = s.values.length, rows = Math.floor(h / CELL), x0 = (w - cols * CELL) / 2;
-  half(ctx, x0, cols, rows, (row) => h - (row * CELL + 4.5), s, rampName, max, 0, time);
-}
-
-/** Download up from the middle and upload down from it, on one scale. */
-export function mirrored(ctx: CanvasRenderingContext2D, w: number, h: number, down: Series, up: Series, max: number, time: number) {
-  const cols = down.values.length, mid = h / 2, rows = Math.floor(mid / CELL), x0 = (w - cols * CELL) / 2;
-  half(ctx, x0, cols, rows, (row) => mid - (row * CELL + 4.5), down, "down", max, 0, time);
-  half(ctx, x0, cols, rows, (row) => mid + (row * CELL + 4.5), up, "up", max, 1, time);
-}
-
-function half(ctx: CanvasRenderingContext2D, x0: number, cols: number, rows: number, y: (row: number) => number, s: Series, rampName: RampName, max: number, seed: number, time: number) {
-  const top = rampMax(rampName);
-  const colors = Array.from({ length: rows }, (_, row) => ramp(rampName, ((row + 1) / rows) * top));
-  for (let col = 0; col < cols; col++) {
-    const v = s.values[col], cx = x0 + col * CELL + 4.5, id = s.firstId + col;
-    const n = v == null || v <= 0 ? 0 : Math.max(1, Math.min(rows, Math.round((v / max) * rows)));
-    for (let row = 0; row < rows; row++) {
-      const cy = y(row);
-      if (v == null) circle(ctx, cx, cy, R_IDLE, DOT, 0.03);
-      else if (row >= n) circle(ctx, cx, cy, R_IDLE, DOT, 0.06);
-      else lit(ctx, cx, cy, colors[row], hash(id, row + 31 * seed), hash(row + 101, id + 17), time);
-    }
+/**
+ * Dots the core laid out (holtty-core's matrix::graph and matrix::fill, through sim.ts), 7 numbers each:
+ * column, row, kind, spark phase, red, green, blue. Rows count from `base` in the direction `dir` (-1 up,
+ * 1 down); columns from `x0`. Kinds: 0 no samples, 1 unlit, 2 dim, 3 bright, 4 spark, 5 leading spark.
+ */
+export function drawDots(ctx: CanvasRenderingContext2D, dots: Float32Array, x0: number, base: number, dir: 1 | -1, time: number) {
+  for (let i = 0; i + 6 < dots.length; i += 7) {
+    const cx = x0 + dots[i] * CELL + 4.5, cy = base + dir * (dots[i + 1] * CELL + 4.5);
+    const kind = dots[i + 2], c: Rgb = [dots[i + 4], dots[i + 5], dots[i + 6]];
+    if (kind === 0) circle(ctx, cx, cy, R_IDLE, DOT, 0.03);
+    else if (kind === 1) circle(ctx, cx, cy, R_IDLE, DOT, 0.06);
+    else if (kind === 2) circle(ctx, cx, cy, R, c, 0.4);
+    else if (kind === 3) circle(ctx, cx, cy, R, c, 0.85);
+    else sparkDot(ctx, cx, cy, c, dots[i + 3], kind === 5, time);
   }
 }
 
 export interface Segment {
   color: string;
   value: number;
-}
-
-/** Split `lit` dots between segments by size (largest remainder), each non-empty one getting at least one. */
-function split(segments: Segment[], lit: number): number[] {
-  const total = segments.reduce((a, s) => a + s.value, 0);
-  if (!total || !lit) return segments.map(() => 0);
-  const exact = segments.map((s) => (s.value / total) * lit);
-  const out = exact.map((e, i) => (segments[i].value > 0 ? Math.max(1, Math.floor(e)) : 0));
-  let left = lit - out.reduce((a, b) => a + b, 0);
-  const order = exact.map((e, i) => [e - Math.floor(e), i]).sort((a, b) => b[0] - a[0]);
-  for (let k = 0; left > 0 && k < order.length * 4; k++) {
-    const i = order[k % order.length][1];
-    if (segments[i].value > 0) (out[i]++, left--);
-  }
-  while (left < 0) {
-    const i = out.indexOf(Math.max(...out));
-    out[i]--;
-    left++;
-  }
-  return out;
-}
-
-/** A fill: dots lit column by column from the left, in segment colours or a ramp by column. */
-export function fill(ctx: CanvasRenderingContext2D, w: number, h: number, share: number, segments: Segment[] | null, fallback: RampName, time: number) {
-  const cols = Math.floor(w / CELL), rows = Math.floor(h / CELL);
-  const x0 = (w - cols * CELL) / 2, y0 = h - (h - rows * CELL) / 2;
-  const total = cols * rows, n = Math.round(Math.max(0, Math.min(1, share)) * total);
-  const counts = segments ? split(segments, n) : null;
-  const colorAt = (i: number, col: number): Rgb => {
-    if (counts && segments) {
-      let acc = 0;
-      for (let k = 0; k < counts.length; k++) if (i < (acc += counts[k])) return hex(segments[k].color);
-    }
-    return ramp(fallback, ((col + 0.5) / cols) * 100);
-  };
-  for (let col = 0; col < cols; col++)
-    for (let row = 0; row < rows; row++) {
-      const i = col * rows + row, cx = x0 + col * CELL + 4.5, cy = y0 - (row * CELL + 4.5);
-      if (i >= n) circle(ctx, cx, cy, R_IDLE, DOT, 0.06);
-      else if (i + rows >= n) sparkDot(ctx, cx, cy, colorAt(i, col), hash(row + 101, col + 17), i + 2 >= n, time);
-      else lit(ctx, cx, cy, colorAt(i, col), hash(col, row), hash(row + 101, col + 17), time);
-    }
 }
 
 /** The pages' bar: segments side by side, each as wide as its share, on a faint wash. */

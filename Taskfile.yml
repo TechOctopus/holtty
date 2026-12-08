@@ -56,6 +56,12 @@ tasks:
       - cargo clippy --workspace --all-targets -- -D warnings
       - cargo clippy -p holtty-app --all-targets --features self-update -- -D warnings
 
+  wasm:
+    desc: Rebuild the website demo's WebAssembly core (crates/holtty-web) into marketing/
+    dir: marketing
+    cmds:
+      - npm run wasm
+
   fmt:
     desc: Format the code
     cmds:

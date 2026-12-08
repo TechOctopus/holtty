@@ -1,5 +1,7 @@
 //! What each card says, worked out once so the terminal UI and the desktop app show the same text.
 
+use serde::Serialize;
+
 use crate::Snapshot;
 use crate::format::{self, bytes, split};
 use crate::history::History;
@@ -7,15 +9,16 @@ use crate::matrix::Segment;
 use crate::ramp::{self, Ramp};
 
 /// A labelled segmented meter.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Meter {
     pub label: String,
     pub percent: Option<f64>,
     pub value: String,
+    #[serde(skip)]
     pub ramp: Ramp,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Chip {
     pub label: String,
     pub value: String,
@@ -23,7 +26,7 @@ pub struct Chip {
     pub celsius: Option<f32>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Cpu {
     pub meta: String,
     pub value: String,
@@ -32,18 +35,19 @@ pub struct Cpu {
     pub load: Option<String>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Memory {
     pub meta: String,
     pub value: String,
     pub unit: String,
     pub percent: f64,
     pub caption: String,
+    #[serde(skip)]
     pub segments: Vec<Segment>,
     pub meters: Vec<Meter>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Gpu {
     pub meta: String,
     pub value: String,
@@ -51,7 +55,7 @@ pub struct Gpu {
     pub rows: Vec<(String, String)>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Temperature {
     pub meta: String,
     pub value: String,
@@ -64,7 +68,7 @@ pub struct Temperature {
     pub rows: Vec<(String, String)>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Storage {
     pub meta: String,
     pub value: String,
@@ -75,7 +79,7 @@ pub struct Storage {
     pub rows: Vec<(String, String)>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Direction {
     pub value: String,
     pub unit: String,
@@ -83,7 +87,7 @@ pub struct Direction {
     pub total: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Network {
     pub meta: String,
     pub down: Direction,
@@ -93,7 +97,7 @@ pub struct Network {
     pub scale_label: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Cards {
     pub cpu: Cpu,
     pub memory: Memory,
