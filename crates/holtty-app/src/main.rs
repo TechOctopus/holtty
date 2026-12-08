@@ -79,7 +79,8 @@ struct Dashboard {
     /// The cards, drawn again only when the dashboard changes (a reading, a page, the window's size). In
     /// between, the frames that only twinkle the sparks reuse their layout and paint.
     cards: Entity<CardsView>,
-    /// The title bar as a cached view, so twinkle frames do not rebuild its SVG buttons and tooltips.
+    /// The title bar as a cached view (except on Windows), so twinkle frames do not rebuild its SVG buttons
+    /// and tooltips.
     titlebar: Entity<TitlebarView>,
     /// Bumped when a modal closes so cards get fresh interactive state (works around GPUI's fast-click
     /// `.active()` state staying stuck when an occluding modal opens before the MouseUp paint).
@@ -359,7 +360,15 @@ impl Render for Dashboard {
         let body = self.body(window, cx);
         let stats = self.stats.element((1000 / FRAME.as_millis()) as u32);
         let bar = titlebar::shown(window).then(|| {
-            AnyView::from(self.titlebar.clone()).cached(
+            let view = AnyView::from(self.titlebar.clone());
+            // Windows asks gpui what is under the pointer (drag, minimize, maximize, close) from the window
+            // control areas of the last frame, and a cached view's frames carry its hitboxes but not those
+            // areas: between full draws the bar's buttons answered "nothing" and took a second click. There
+            // the bar is built on every frame.
+            if cfg!(target_os = "windows") {
+                return view;
+            }
+            view.cached(
                 StyleRefinement::default()
                     .w_full()
                     .h(titlebar::HEIGHT)
