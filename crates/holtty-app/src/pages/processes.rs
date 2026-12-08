@@ -350,7 +350,7 @@ pub fn about(pid: Option<u32>, text: &str) -> Div {
 
 /// The filter box. GPUI has no text field, so the page takes the keys typed while it is open.
 fn search(filter: &str, time: f32, cx: &mut Context<Dashboard>) -> impl IntoElement {
-    let caret_on = (time * 1.6).fract() < 0.6;
+    let caret_on = theme::still() || (time * 1.6).fract() < 0.6;
     let t = p();
     div()
         .flex()

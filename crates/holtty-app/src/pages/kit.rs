@@ -22,6 +22,12 @@ pub const ERROR: Rgb = Rgb::hex(0xf13242);
 pub const VIOLET: Rgb = Rgb::hex(0x8c7bd2);
 /// How much of a tone a tinted surface takes.
 pub const SURFACE: f32 = 0.14;
+/// The modifier of the app's shortcuts as written before a key: ⌘ on a Mac, Ctrl elsewhere.
+pub const SHORTCUT: &str = if cfg!(target_os = "macos") {
+    "⌘"
+} else {
+    "Ctrl+"
+};
 /// The group every list row puts its children in, so a row's actions can show while it is pointed at.
 pub const ROW: &str = "row";
 
@@ -66,9 +72,9 @@ pub fn status(text: impl Into<SharedString>, live: Option<Rgb>, time: f32) -> Di
         .text_size(text::META)
         .text_color(muted())
         .when_some(live, |el, tone| {
-            // Long holds with stepped ramps rather than a smooth loop.
+            // Long holds with stepped ramps rather than a smooth loop; steady with reduced motion.
             let phase = (time / 2.0).fract();
-            let a = if phase < 0.4 || phase >= 0.95 {
+            let a = if theme::still() || phase < 0.4 || phase >= 0.95 {
                 1.0
             } else if (0.5..0.9).contains(&phase) {
                 0.5
@@ -132,15 +138,19 @@ pub fn headed(headline: Div, status: Div) -> Div {
         .child(status.flex_shrink_0().mt(space::S))
 }
 
-/// A spinning icon for something under way.
-pub fn spinner() -> impl IntoElement {
-    icon("refresh", muted())
-        .size(theme::ICON_SMALL)
+/// A spinning icon for something under way; a still one with reduced motion, the words beside it say enough.
+pub fn spinner() -> gpui::AnyElement {
+    let glyph = icon("refresh", muted()).size(theme::ICON_SMALL);
+    if theme::still() {
+        return glyph.into_any_element();
+    }
+    glyph
         .with_animation(
             "spinner",
             gpui::Animation::new(std::time::Duration::from_millis(900)).repeat(),
             |svg, k| svg.with_transformation(gpui::Transformation::rotate(gpui::percentage(k))),
         )
+        .into_any_element()
 }
 
 /// A small outlined button, optionally with an icon; `pressed` for toggles that are on.

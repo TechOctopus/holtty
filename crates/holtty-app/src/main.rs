@@ -213,7 +213,8 @@ impl Dashboard {
                     if d.saved.elapsed() >= SAVE_EVERY {
                         d.save_history();
                     }
-                    let animating = d.active && d.pages.animating();
+                    // Reduced motion: nothing twinkles, blinks or pulses, so nothing needs drawing between readings.
+                    let animating = d.active && !theme::still() && d.pages.animating();
                     if d.shown && fresh {
                         cx.notify();
                     } else if d.shown && animating {
@@ -238,6 +239,7 @@ impl Dashboard {
         })
         .detach();
 
+        theme::check_motion();
         let mut history = History::default();
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -345,7 +347,12 @@ fn welcome_file() -> Option<std::path::PathBuf> {
 
 impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.active = window.is_window_active();
+        let active = window.is_window_active();
+        if active && !self.active {
+            // Brought forward: a reduced-motion setting changed meanwhile is picked up now.
+            theme::check_motion();
+        }
+        self.active = active;
         theme::follow(window.appearance());
         let building = Instant::now();
         self.stats.begin();
@@ -380,8 +387,19 @@ impl Render for Dashboard {
                     cx.notify();
                     return;
                 }
-                let command = k.modifiers.control || k.modifiers.platform || k.modifiers.alt;
-                if d.on_page_key(&k.key, k.key_char.as_deref(), command) {
+                let m = k.modifiers;
+                // GPUI has no text field: the Processes filter takes a paste here.
+                if d.pages.page == Some(Page::Processes)
+                    && (m.control || m.platform)
+                    && k.key == "v"
+                {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                        d.type_filter(text.trim());
+                        cx.notify();
+                    }
+                    return;
+                }
+                if d.on_key(&k.key, k.key_char.as_deref(), m) {
                     cx.notify();
                 }
             }))
@@ -707,11 +725,20 @@ fn openable(
         .cursor_pointer()
         .hover(move |s| s.border_color(edge))
         .active(move |s| s.bg(pressed))
+        // Resting on a card reads its page's processes ahead of the click (see `Dashboard::intent`).
+        .on_hover(cx.listener(move |d, over: &bool, _, _| {
+            d.intent(over.then_some(page));
+        }))
         .on_click(cx.listener(move |d, _: &ClickEvent, window, cx| {
             d.open(page);
             window.focus(&d.focus);
             cx.notify();
         }))
+}
+
+/// The number key that opens a card's page, shown in the card's hint.
+fn key(page: Page) -> usize {
+    page.key().unwrap_or_default()
 }
 
 trait Span3: Styled + Sized {
@@ -757,7 +784,12 @@ fn cpu_card(cards: &Cards, full: bool, graph: Graph) -> gpui::Div {
     card("CPU", &c.meta)
         .child(reading(&c.value, "%", full))
         .child(sized(graph.element(), full, false))
-        .child(caption("10 min", "Show processes", "now", true))
+        .child(caption(
+            "10 min",
+            "Show processes",
+            "now",
+            key(Page::Processes),
+        ))
         .when(full, |c| c.child(details))
 }
 
@@ -776,7 +808,12 @@ fn memory_card(cards: &Cards, full: bool, sparks: &Sparks) -> gpui::Div {
             full,
             false,
         ))
-        .child(caption("0%", "Show what uses memory", "100%", true))
+        .child(caption(
+            "0%",
+            "Show what uses memory",
+            "100%",
+            key(Page::Memory),
+        ))
         .when(full, |c| {
             c.child(
                 div()
@@ -797,7 +834,7 @@ fn gpu_card(cards: &Cards, full: bool, graph: Graph) -> gpui::Div {
     card("GPU", &g.meta)
         .child(reading(&g.value, "%", full))
         .child(sized(graph.element(), full, false))
-        .child(caption("10 min", "Show processes", "now", true))
+        .child(caption("10 min", "Show processes", "now", key(Page::Gpu)))
         .when(full, |c| {
             c.child(rows.children(g.rows.iter().map(|(k, v)| kv(k, v))))
         })
@@ -812,6 +849,7 @@ fn temp_card(cards: &Cards, full: bool, graph: Graph) -> gpui::Div {
             "10 min",
             "0–100 °C",
             "Show every sensor",
+            key(Page::Temperature),
             "now",
         ));
     if !full {
@@ -865,7 +903,12 @@ fn storage_card(
             full,
             false,
         ))
-        .child(caption("0%", "Show what fills the disk", "100%", true))
+        .child(caption(
+            "0%",
+            "Show what fills the disk",
+            "100%",
+            key(Page::Disk),
+        ))
         .when(full, |c| {
             c.child(
                 div()
@@ -934,6 +977,7 @@ fn network_card(cards: &Cards, full: bool, graph: Graph) -> gpui::Div {
                         "10 min",
                         &n.scale_label,
                         "Show processes",
+                        key(Page::Network),
                         "now",
                     )),
             ),

@@ -683,7 +683,7 @@ pub fn paint_sparks(window: &mut Window, bounds: Bounds<Pixels>, sparks: &Sparks
                     if !glow_bounds.intersects(&clip) {
                         continue;
                     }
-                    let a = matrix::twinkle(time, s.phase, s.edge, false);
+                    let a = matrix::twinkle(time, s.phase, s.edge, ui::still());
                     // A glow is a few faint rings, which reads as a soft blur.
                     let glow = if s.edge { 0.7 } else { 0.5 } * a * gain;
                     let tone = if dark {
@@ -875,8 +875,11 @@ impl Bar {
                             };
                             let kind = matrix::hash(col as i64 + seed, row as i64);
                             let phase = matrix::hash(row as i64 + 101, col as i64 + 17);
-                            let tw =
-                                0.72 + 0.28 * (time * (0.8 + phase * 2.6) + phase * 40.0).sin();
+                            let tw = if ui::still() {
+                                0.9
+                            } else {
+                                0.72 + 0.28 * (time * (0.8 + phase * 2.6) + phase * 40.0).sin()
+                            };
                             if edge > 0.0 && kind < 0.35 + edge * 0.65 {
                                 dot(window, cx, cy, radius, spark_c, 0.6 + edge * 0.4);
                             } else if kind < 0.5 {

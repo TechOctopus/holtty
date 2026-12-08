@@ -89,6 +89,16 @@ enum Done {
     },
 }
 
+/// The last thing moved to the Trash, while it can still be put back from its outcome line.
+struct Undo {
+    /// The drive whose scan counted it.
+    mount: String,
+    original: PathBuf,
+    trashed: PathBuf,
+    size: u64,
+    category: usize,
+}
+
 /// A folder opened in the browser.
 struct Level {
     path: PathBuf,
@@ -152,6 +162,8 @@ pub struct DiskView {
     action: Option<Action>,
     /// The outcome of the last removal: text, and whether it failed.
     note: Option<(String, bool)>,
+    /// What that removal moved to the Trash, when it can be put back (Linux).
+    undo: Option<Undo>,
     /// Whether Holtty may read every folder (macOS), and when that was last looked at.
     access: Option<bool>,
     access_at: Instant,
@@ -244,6 +256,7 @@ impl DiskView {
             layout: None,
             action: None,
             note: None,
+            undo: None,
             access: access::full_disk_access(),
             access_at: Instant::now(),
         }
@@ -303,6 +316,7 @@ impl DiskView {
         self.hover = None;
         if self.action.is_none() {
             self.note = None;
+            self.undo = None;
         }
         self.main = Some(d.mount.clone());
         if self
@@ -590,6 +604,7 @@ impl DiskView {
             })
             .expect("remove thread");
         self.note = None;
+        self.undo = None;
         self.action = Some(Action {
             key: path.to_string_lossy().into_owned(),
             doing: if for_good {
@@ -636,6 +651,7 @@ impl DiskView {
             })
             .expect("clear thread");
         self.note = None;
+        self.undo = None;
         self.action = Some(Action {
             key: format!("clear:{category}"),
             doing: if category == TRASH {
@@ -714,6 +730,16 @@ impl DiskView {
                     }
                     save(s);
                 }
+                self.undo = trashed
+                    .as_ref()
+                    .filter(|_| remove::CAN_PUT_BACK)
+                    .map(|dest| Undo {
+                        mount: self.mount().to_string(),
+                        original: path.clone(),
+                        trashed: dest.clone(),
+                        size,
+                        category,
+                    });
                 self.note = Some((
                     match trashed {
                         Some(_) => format!(
@@ -764,6 +790,50 @@ impl DiskView {
                 ));
             }
         }
+    }
+
+    /// Undo the last move to the Trash: the thing goes back where it was, and the scan counts it there again.
+    fn put_back(&mut self) {
+        let Some(u) = self.undo.take() else { return };
+        let name = name_of(&u.original);
+        if let Err(e) = remove::put_back(&u.trashed, &u.original) {
+            self.note = Some((format!("Could not put {name} back: {e}."), true));
+            return;
+        }
+        self.tree = None;
+        for l in self
+            .stack
+            .iter_mut()
+            .filter(|l| u.original.starts_with(&l.path))
+        {
+            l.size += u.size;
+            l.at = None;
+        }
+        if let Some(s) = self.summaries.get_mut(&u.mount) {
+            s.sizes[TRASH] = s.sizes[TRASH].saturating_sub(u.size);
+            s.items[TRASH].retain(|i| i.path != u.trashed);
+            s.sizes[u.category] += u.size;
+            if let Some(items) = s.items.get_mut(u.category) {
+                let mut inside = false;
+                for i in items.iter_mut().filter(|i| u.original.starts_with(&i.path)) {
+                    i.size += u.size;
+                    inside = true;
+                }
+                if !inside {
+                    items.push(Item {
+                        path: u.original.clone(),
+                        size: u.size,
+                        dir: u.original.is_dir(),
+                        count: 0,
+                        used: None,
+                        culprit: None,
+                    });
+                    items.sort_by_key(|i| std::cmp::Reverse(i.size));
+                }
+            }
+            save(s);
+        }
+        self.note = Some((format!("Put {name} back."), false));
     }
 
     /// One folder up; false at the top.
@@ -1118,7 +1188,25 @@ impl Dashboard {
         let wide = width >= SIDE + f32::from(space::M) + BROWSER_MIN;
         div()
             .child(summary_card)
-            .children(v.note.as_ref().map(|(text, error)| kit::note(text, *error)))
+            .children(v.note.as_ref().map(|(text, error)| {
+                // Undo over confirm: what went to the Trash can be put back right here.
+                let back = v.undo.is_some().then(|| {
+                    tool_button("put-back", Some("undo"), "Put back", false).on_click(cx.listener(
+                        |d, _: &ClickEvent, _, cx| {
+                            d.pages.disk.put_back();
+                            cx.notify();
+                        },
+                    ))
+                });
+                // As tall as the button either way, so the cards below stay put when it goes.
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::M)
+                    .min_h(theme::CONTROL)
+                    .child(kit::note(text, *error).flex_1())
+                    .children(back)
+            }))
             .child(
                 div()
                     .flex()

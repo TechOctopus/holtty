@@ -27,8 +27,15 @@ storage and network. In the app, clicking a card opens a page:
   with labels for what is probably junk, where the space inside a folder really is, and buttons to move
   things to the Trash or clear caches. Folders the system needs are never touched.
 
-Esc closes a page; Backspace goes up a folder. F12 shows or hides a small overlay with what the app
-itself costs: frames per second, time per frame, and its own CPU, memory and threads.
+Keys 1 to 6 open the cards' pages in the order the cards read, from the dashboard or another page (on the
+Processes page, where digits go to the filter, use Ctrl+1 to 6, or ⌘ on a Mac); Ctrl/⌘+F finds a process. Esc
+closes a page; Backspace goes up a folder. F12 shows or hides a small overlay with what the app itself costs:
+frames per second, time per frame, and its own CPU, memory and threads.
+
+Resting the pointer on a card starts reading its page's processes, so the page opens on its list. On Linux,
+what the Disk page moved to the Trash can be put back from the line that says so. With the system's reduce
+motion setting on (macOS, Windows, GNOME, KDE), nothing twinkles, blinks or fades, and the window is drawn only
+when a reading arrives; `HOLTTY_REDUCE_MOTION=1` (or `0`) overrides it.
 
 ## Run
 

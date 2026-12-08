@@ -238,6 +238,28 @@ pub fn move_to_trash(path: &Path, layout: &Layout) -> Result<PathBuf, String> {
     }
 }
 
+/// Whether [`put_back`] can undo a move to the Trash here: only where Holtty knows exactly where the thing
+/// went, which is the Linux trash it files things in itself. The Mac and Windows trashes pick their own names.
+pub const CAN_PUT_BACK: bool = !MAC && !WINDOWS;
+
+/// Undo [`move_to_trash`]: move `trashed` (what it returned) back to `original`, and drop its .trashinfo
+/// so the file manager does not list it in the Trash any more. Nothing is overwritten: if something took
+/// the old place meanwhile, it stays in the Trash.
+pub fn put_back(trashed: &Path, original: &Path) -> Result<(), String> {
+    if !CAN_PUT_BACK {
+        return Err("Open the Trash to put it back.".into());
+    }
+    if fs::symlink_metadata(original).is_ok() {
+        return Err("something else is in its place now".into());
+    }
+    if original.parent().is_none_or(|p| !p.is_dir()) {
+        return Err("the folder it was in is gone".into());
+    }
+    fs::rename(trashed, original).map_err(|e| e.to_string())?;
+    forget_trash_info(trashed);
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 fn mac_trash(path: &Path) -> Result<(), String> {
     use std::process::Command;
@@ -579,6 +601,17 @@ mod tests {
         assert!(dest.join("a.txt").exists() && !home.join("old project").exists());
         let info = fs::read_to_string(base.join("data/Trash/info/old project.trashinfo")).unwrap();
         assert!(info.contains("old%20project"), "{info}");
+        // Put back: home again, and gone from the trash with its .trashinfo.
+        put_back(&dest, &home.join("old project")).unwrap();
+        assert!(home.join("old project/a.txt").exists() && !dest.exists());
+        assert!(!base.join("data/Trash/info/old project.trashinfo").exists());
+        // Never over something that took its place.
+        unsafe { std::env::set_var("XDG_DATA_HOME", base.join("data")) };
+        let dest = move_to_trash(&home.join("old project"), &l).unwrap();
+        unsafe { std::env::remove_var("XDG_DATA_HOME") };
+        fs::create_dir_all(home.join("old project")).unwrap();
+        assert!(put_back(&dest, &home.join("old project")).is_err());
+        assert!(dest.join("a.txt").exists());
         let c = clear(CACHES, &l, |_| {});
         assert_eq!((c.removed, c.skipped), (2, 0));
         assert!(fs::read_dir(home.join(".cache")).unwrap().next().is_none());

@@ -116,31 +116,62 @@ pub fn reading(number: &str, unit: &str, full: bool) -> Div {
         )
 }
 
-/// The line under a graph: its time span or range at the ends, and in the middle either a reading (the
-/// network scale) or, with `hint`, what clicking the card does, shown while the pointer is over the card.
-pub fn caption(left: &str, mid: &str, right: &str, hint: bool) -> Div {
+/// What a click on a card does, and the number key that does the same: "Show processes [1]".
+fn hint(text: &str, key: usize) -> Div {
     let t = p();
-    let mid = div().min_w(px(0.)).truncate().child(mid.to_string());
     div()
         .flex()
+        .items_center()
+        .gap(space::XS + px(2.))
+        .min_w(px(0.))
+        .child(div().min_w(px(0.)).truncate().child(text.to_string()))
+        .child(keycap(key))
+        .text_color(t.muted)
+}
+
+/// A key to press, as a small outlined cap.
+pub fn keycap(key: impl ToString) -> Div {
+    let t = p();
+    div()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .min_w(px(15.))
+        .h(px(15.))
+        .px(px(3.))
+        .rounded(theme::TAG_RADIUS)
+        .border_1()
+        .border_color(t.control)
+        .text_size(px(10.))
+        .line_height(px(13.))
+        .text_color(t.muted)
+        .child(key.to_string())
+}
+
+/// The line under a graph: its time span or range at the ends, and in the middle what clicking the card does
+/// and the key that does it, shown while the pointer is over the card.
+pub fn caption(left: &str, mid: &str, right: &str, key: usize) -> Div {
+    let t = p();
+    div()
+        .flex()
+        .items_center()
         .justify_between()
         .gap(space::S)
         .text_size(text::MICRO)
         .text_color(t.faint)
         .whitespace_nowrap()
         .child(left.to_string())
-        .child(if hint {
-            mid.text_color(t.muted)
+        .child(
+            hint(mid, key)
                 .opacity(0.)
-                .group_hover(CARD, |s| s.opacity(1.))
-        } else {
-            mid.text_color(t.muted)
-        })
+                .group_hover(CARD, |s| s.opacity(1.)),
+        )
         .child(right.to_string())
 }
 
-/// A caption whose middle reads `mid`, and `hint` (what a click on the card does) while the card is pointed at.
-pub fn caption_hint(left: &str, mid: &str, hint: &str, right: &str) -> Div {
+/// A caption whose middle reads `mid`, and `hint` with its `key` while the card is pointed at.
+pub fn caption_hint(left: &str, mid: &str, hint_text: &str, key: usize, right: &str) -> Div {
     let t = p();
     let swap = div()
         .relative()
@@ -158,16 +189,19 @@ pub fn caption_hint(left: &str, mid: &str, hint: &str, right: &str) -> Div {
             div()
                 .absolute()
                 .top_0()
-                .left_0()
-                .right_0()
+                .bottom_0()
+                .left(px(-80.))
+                .right(px(-80.))
                 .flex()
+                .items_center()
                 .justify_center()
                 .opacity(0.)
                 .group_hover(CARD, |s| s.opacity(1.))
-                .child(hint.to_string()),
+                .child(hint(hint_text, key)),
         );
     div()
         .flex()
+        .items_center()
         .justify_between()
         .gap(space::S)
         .text_size(text::MICRO)

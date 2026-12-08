@@ -19,8 +19,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Animation, AnimationExt, BoxShadow, ClickEvent, Context, Div, FontWeight, IntoElement, Pixels,
-    Size, Stateful, div, ease_out_quint, point, prelude::*, px,
+    Animation, AnimationExt, BoxShadow, ClickEvent, Context, Div, FontWeight, IntoElement,
+    Modifiers, Pixels, Size, Stateful, div, ease_out_quint, point, prelude::*, px,
 };
 use holtty_core::Snapshot;
 use holtty_core::format::bytes;
@@ -45,6 +45,9 @@ const REFRESH: Duration = Duration::from_secs(2);
 const STUBBORN: Duration = Duration::from_secs(5);
 /// An armed button forgets the first press after this.
 const ARMED: Duration = Duration::from_secs(5);
+/// How long the pointer rests on a card before its page's processes are read ahead of a click. Long enough
+/// that sweeping across the cards reads nothing, short enough to be done by the time the click comes.
+const INTENT: Duration = Duration::from_millis(120);
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Page {
@@ -58,6 +61,27 @@ pub enum Page {
 }
 
 impl Page {
+    /// The cards' pages in the order the cards read, left to right and top to bottom: the keys 1 to 6.
+    pub const CARDS: [Page; 6] = [
+        Page::Processes,
+        Page::Memory,
+        Page::Gpu,
+        Page::Temperature,
+        Page::Disk,
+        Page::Network,
+    ];
+
+    /// The number key that opens this page, from the dashboard or any other page.
+    pub fn key(self) -> Option<usize> {
+        Page::CARDS.iter().position(|p| *p == self).map(|i| i + 1)
+    }
+
+    /// The page a number key opens.
+    fn of_key(key: &str) -> Option<Page> {
+        let n: usize = key.parse().ok()?;
+        Page::CARDS.get(n.checked_sub(1)?).copied()
+    }
+
     pub fn title(self) -> &'static str {
         match self {
             Page::Processes => "Processes",
@@ -247,6 +271,8 @@ pub struct Pages {
     /// Every temperature sensor over the last 10 minutes, kept while the dashboard runs.
     pub temps: TempLog,
     pub disk: DiskView,
+    /// The card the pointer rests on and since when, so its page's processes can be read before the click.
+    intent: Option<(Page, Instant)>,
 }
 
 impl Pages {
@@ -278,13 +304,25 @@ impl Default for Pages {
             gpu: GpuView::default(),
             temps: TempLog::default(),
             disk: DiskView::load(),
+            intent: None,
         }
     }
 }
 
 impl Dashboard {
+    /// Open `page`, over the dashboard or in place of the page that is open.
     pub fn open(&mut self, page: Page) {
         let p = &mut self.pages;
+        if p.page == Some(page) {
+            return;
+        }
+        if p.page == Some(Page::Disk) {
+            p.disk.closed = Some(Instant::now());
+        }
+        // What was being quit belongs to the page that is left.
+        p.pending.clear();
+        p.stuck.clear();
+        p.intent = None;
         p.arm = None;
         p.note = None;
         p.pick = Pick::default();
@@ -324,8 +362,17 @@ impl Dashboard {
         p.note = None;
         p.pending.clear();
         p.stuck.clear();
+        p.intent = None;
         // Reset card element IDs so GPUI clears any stuck `.active()` pressed state from fast clicks.
         self.cards_epoch = self.cards_epoch.wrapping_add(1);
+    }
+
+    /// The pointer came onto a card (`Some`) or left it (`None`).
+    pub fn intent(&mut self, page: Option<Page>) {
+        let p = &mut self.pages;
+        if p.page.is_none() {
+            p.intent = page.map(|page| (page, Instant::now()));
+        }
     }
 
     /// Take what the page threads sent. True when something changed.
@@ -333,6 +380,19 @@ impl Dashboard {
         let memory = self.last.as_ref().map(|s| s.memory.clone());
         let p = &mut self.pages;
         let mut fresh = false;
+        // Prefetch on intent: with the pointer resting on a card, its page's processes are read already, so
+        // the page opens on its list instead of on a placeholder. Leaving the cards drops the reading.
+        if p.page.is_none() {
+            match p.intent.and_then(|(page, at)| Some((page.wants()?, at))) {
+                Some((want, at)) if at.elapsed() >= INTENT => {
+                    if p.feed.as_ref().is_none_or(|f| f.want != want) {
+                        p.feed = Some(Feed::start(want));
+                    }
+                }
+                Some(_) => {}
+                None => p.feed = None,
+            }
+        }
         if let Some(feed) = &mut p.feed {
             loop {
                 match feed.rx.try_recv() {
@@ -354,7 +414,8 @@ impl Dashboard {
                         break;
                     }
                 }
-                fresh = true;
+                // Read ahead under the dashboard, the list waits for its page without drawing anything.
+                fresh |= p.page.is_some();
             }
         }
         fresh |= p.disk.poll(p.page == Some(Page::Disk));
@@ -366,8 +427,29 @@ impl Dashboard {
         fresh
     }
 
-    pub fn on_page_key(&mut self, key: &str, typed: Option<&str>, command: bool) -> bool {
-        let Some(page) = self.pages.page else {
+    /// A key pressed in the window. True when it changed something.
+    ///
+    /// Keyboard first: 1 to 6 open the cards' pages in the order the cards read, from the dashboard or from
+    /// another page; on the Processes page, where typed digits go to the filter (they find a PID), Ctrl+1 to 6
+    /// (⌘ on a Mac) do. Ctrl/⌘+F finds a process. Esc steps back: the picked row, the filter, the page.
+    pub fn on_key(&mut self, key: &str, typed: Option<&str>, m: Modifiers) -> bool {
+        // Ctrl on Linux and Windows, ⌘ on a Mac.
+        let shortcut = m.control || m.platform;
+        let command = shortcut || m.alt;
+        let page = self.pages.page;
+        if let Some(to) = Page::of_key(key)
+            && !m.alt
+            && !m.shift
+            && (shortcut || page != Some(Page::Processes))
+        {
+            self.open(to);
+            return true;
+        }
+        if shortcut && key == "f" {
+            self.open(Page::Processes);
+            return true;
+        }
+        let Some(page) = page else {
             return false;
         };
         match (page, key) {
@@ -377,24 +459,42 @@ impl Dashboard {
             }
             (_, "escape") => self.close(),
             (Page::Processes, "backspace") => {
-                self.pages.procs.filter.pop();
+                let filter = &mut self.pages.procs.filter;
+                if m.platform {
+                    // ⌘⌫ deletes to the start, as in any Mac text field.
+                    filter.clear();
+                } else if command {
+                    // Ctrl⌫ (⌥⌫ on a Mac) deletes the last word.
+                    let word = filter
+                        .trim_end()
+                        .trim_end_matches(|c: char| !c.is_whitespace());
+                    filter.truncate(word.len());
+                } else {
+                    filter.pop();
+                }
                 self.pages.procs.shown = processes::SHOWN;
             }
             (Page::Processes, _) if !command => {
                 let Some(t) = typed.filter(|t| !t.chars().any(char::is_control)) else {
                     return false;
                 };
-                if self.pages.procs.filter.chars().count() < 60 {
-                    self.pages.procs.filter.push_str(t);
-                    self.pages.procs.shown = processes::SHOWN;
-                    self.pages.arm = None;
-                }
+                self.type_filter(t);
             }
             (Page::Disk, "backspace" | "left") => return self.pages.disk.up(),
             (Page::Memory, "backspace" | "left") => return self.pages.mem.up(),
             _ => return false,
         }
         true
+    }
+
+    /// Text typed or pasted into the Processes filter: one line, at most 60 characters.
+    pub fn type_filter(&mut self, text: &str) {
+        let p = &mut self.pages;
+        let room = 60usize.saturating_sub(p.procs.filter.chars().count());
+        let line = text.chars().map(|c| if c.is_control() { ' ' } else { c });
+        p.procs.filter.extend(line.take(room));
+        p.procs.shown = processes::SHOWN;
+        p.arm = None;
     }
 
     /// A process row that can be picked: a click highlights it and holds the list still, a second click (or
@@ -524,7 +624,21 @@ impl Dashboard {
             .pr(px(10.))
             .border_b_1()
             .border_color(border())
-            .child(div().font_weight(FontWeight::MEDIUM).child(page.title()))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::S)
+                    .child(div().font_weight(FontWeight::MEDIUM).child(page.title()))
+                    .children(page.key().map(|k| {
+                        crate::widgets::keycap(k)
+                            .id("page-key")
+                            .tooltip(kit::tip(format!(
+                                "{k} opens this page from the dashboard; {}{k} from any page",
+                                kit::SHORTCUT
+                            )))
+                    })),
+            )
             .child(
                 icon_button("page-close", "close", true)
                     .tooltip(kit::tip("Close (Esc)"))
@@ -533,10 +647,63 @@ impl Dashboard {
                         cx.notify();
                     })),
             );
-        let fade = || {
-            Animation::new(std::time::Duration::from_millis(theme::FADE_MS))
-                .with_easing(ease_out_quint())
+        // Ease-out fades on what just appeared, keyed so that opening a page fades in the scrim and the panel,
+        // while switching to another page (1 to 6) fades in only the new content: the panel stays put, and
+        // nothing behind it flashes through. With reduced motion, everything just appears.
+        let still = theme::still();
+        let fade = |el: Stateful<Div>, id: (&'static str, usize)| -> gpui::AnyElement {
+            if still {
+                return el.into_any_element();
+            }
+            let fade = Animation::new(std::time::Duration::from_millis(theme::FADE_MS))
+                .with_easing(ease_out_quint());
+            el.with_animation(id, fade, |el, k| el.opacity(k))
+                .into_any_element()
         };
+        let backdrop = div()
+            .id("backdrop")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .bg(t.scrim)
+            .occlude()
+            .on_click(cx.listener(|d, _: &ClickEvent, _, cx| {
+                d.close();
+                cx.notify();
+            }));
+        let content = div()
+            .id(("page-content", page as usize))
+            .child(body.flex().flex_col().gap(space::M));
+        let panel = div()
+            .id("page")
+            .occlude()
+            .w(px(page_w))
+            .h(px((vh - 48.).max(200.)))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .rounded(theme::SURFACE_RADIUS)
+            .border_1()
+            .border_color(t.control)
+            .bg(t.bg)
+            .shadow(vec![BoxShadow {
+                color: t.shadow,
+                offset: point(px(0.), px(24.)),
+                blur_radius: px(64.),
+                spread_radius: px(-20.),
+            }])
+            .text_size(text::UI)
+            .child(head)
+            .child(
+                div()
+                    .id(("page-body", page as usize))
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .p(space::L)
+                    .child(fade(content, ("content-in", page as usize))),
+            );
         Some(
             div()
                 .absolute()
@@ -546,55 +713,8 @@ impl Dashboard {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(
-                    div()
-                        .id("backdrop")
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full()
-                        .bg(t.scrim)
-                        .occlude()
-                        .on_click(cx.listener(|d, _: &ClickEvent, _, cx| {
-                            d.close();
-                            cx.notify();
-                        }))
-                        .with_animation(("backdrop-in", page as usize), fade(), |el, k| {
-                            el.opacity(k)
-                        }),
-                )
-                .child(
-                    div()
-                        .id("page")
-                        .occlude()
-                        .w(px(page_w))
-                        .h(px((vh - 48.).max(200.)))
-                        .flex()
-                        .flex_col()
-                        .overflow_hidden()
-                        .rounded(theme::SURFACE_RADIUS)
-                        .border_1()
-                        .border_color(t.control)
-                        .bg(t.bg)
-                        .shadow(vec![BoxShadow {
-                            color: t.shadow,
-                            offset: point(px(0.), px(24.)),
-                            blur_radius: px(64.),
-                            spread_radius: px(-20.),
-                        }])
-                        .text_size(text::UI)
-                        .child(head)
-                        .child(
-                            div()
-                                .id(("page-body", page as usize))
-                                .flex_1()
-                                .min_h(px(0.))
-                                .overflow_y_scroll()
-                                .p(space::L)
-                                .child(body.flex().flex_col().gap(space::M)),
-                        )
-                        .with_animation(("page-in", page as usize), fade(), |el, k| el.opacity(k)),
-                ),
+                .child(fade(backdrop, ("backdrop-in", 0)))
+                .child(fade(panel, ("page-in", 0))),
         )
     }
 
@@ -730,4 +850,20 @@ pub fn access_notice(
                 .child(open)
                 .children(later),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Page;
+
+    #[test]
+    fn number_keys_follow_the_cards() {
+        for (i, page) in Page::CARDS.iter().enumerate() {
+            let key = (i + 1).to_string();
+            assert!(Page::of_key(&key) == Some(*page));
+            assert_eq!(page.key(), Some(i + 1));
+        }
+        assert!(Page::of_key("0").is_none() && Page::of_key("7").is_none());
+        assert!(Page::of_key("a").is_none() && Page::About.key().is_none());
+    }
 }

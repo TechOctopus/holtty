@@ -10,7 +10,9 @@
 
 use std::cell::{Cell, RefCell};
 
-use std::sync::{Arc, LazyLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use gpui::{FontFeatures, Hsla, Pixels, Styled, WindowAppearance, px};
 use holtty_core::ramp::Rgb;
@@ -259,3 +261,115 @@ pub mod text {
 
 /// Fades: short and ease-out, only on what just appeared.
 pub const FADE_MS: u64 = 150;
+
+/// Whether the system asks apps to reduce motion.
+static STILL: AtomicBool = AtomicBool::new(false);
+
+/// Reduced motion: the system asks for less movement, so the sparks shine without twinkling, live dots and
+/// spinners hold still, the filter's caret does not blink and pages appear without a fade. With nothing
+/// moving, the window is drawn only when a reading arrives.
+pub fn still() -> bool {
+    STILL.load(Ordering::Relaxed)
+}
+
+/// Look up the system's reduced-motion setting again, off the UI thread and at most every few seconds; called
+/// at the start and whenever the window is brought forward, which is when a changed setting would be noticed.
+/// `HOLTTY_REDUCE_MOTION=1` (or `0`) overrides it.
+pub fn check_motion() {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    let Ok(mut last) = LAST.lock() else { return };
+    if last.is_some_and(|at| at.elapsed() < Duration::from_secs(5)) {
+        return;
+    }
+    *last = Some(Instant::now());
+    if let Some(v) = std::env::var_os("HOLTTY_REDUCE_MOTION") {
+        STILL.store(v != "0" && !v.is_empty(), Ordering::Relaxed);
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("holtty-motion".into())
+        .spawn(|| {
+            if let Some(reduce) = system_reduces_motion() {
+                STILL.store(reduce, Ordering::Relaxed);
+            }
+        });
+}
+
+/// The command's output, trimmed, when it ran and succeeded.
+#[cfg(not(target_os = "windows"))]
+fn read(program: &str, args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new(program)
+        .args(args)
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// System Settings › Accessibility › Display › Reduce motion. Unset reads as off.
+#[cfg(target_os = "macos")]
+fn system_reduces_motion() -> Option<bool> {
+    Some(
+        read(
+            "defaults",
+            &["read", "com.apple.universalaccess", "reduceMotion"],
+        )
+        .as_deref()
+            == Some("1"),
+    )
+}
+
+/// Settings › Accessibility › Visual effects › Animation effects.
+#[cfg(target_os = "windows")]
+fn system_reduces_motion() -> Option<bool> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
+    };
+    let mut on: i32 = 1;
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            (&mut on as *mut i32).cast(),
+            0,
+        )
+    };
+    (ok != 0).then_some(on == 0)
+}
+
+/// KDE's animation speed set to instant on Plasma; elsewhere GNOME's "Reduce animation" switch, which
+/// Cinnamon, Budgie and Pantheon share.
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn system_reduces_motion() -> Option<bool> {
+    let kde = || {
+        ["kreadconfig6", "kreadconfig5"].iter().find_map(|tool| {
+            let v = read(
+                tool,
+                &[
+                    "--file",
+                    "kdeglobals",
+                    "--group",
+                    "KDE",
+                    "--key",
+                    "AnimationDurationFactor",
+                ],
+            )?;
+            Some(v.parse::<f32>().is_ok_and(|f| f == 0.0))
+        })
+    };
+    let gnome = || {
+        read(
+            "gsettings",
+            &["get", "org.gnome.desktop.interface", "enable-animations"],
+        )
+        .map(|v| v == "false")
+    };
+    let plasma = std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.contains("KDE"));
+    if plasma {
+        kde().or_else(gnome)
+    } else {
+        gnome().or_else(kde)
+    }
+}
