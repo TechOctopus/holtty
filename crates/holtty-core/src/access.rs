@@ -11,7 +11,16 @@ pub const SETTINGS_URL: &str =
 
 /// Whether Holtty may read everything on the disk: `Some(false)` on a Mac that has not given it Full Disk
 /// Access, `None` where there is nothing to give.
+///
+/// In debug builds `HOLTTY_FULL_DISK_ACCESS=0` (or `1`) pretends, on any system, so the request and what
+/// follows it can be seen and worked on without a Mac.
 pub fn full_disk_access() -> Option<bool> {
+    #[cfg(debug_assertions)]
+    match std::env::var("HOLTTY_FULL_DISK_ACCESS").as_deref() {
+        Ok("0") => return Some(false),
+        Ok("1") => return Some(true),
+        _ => {}
+    }
     #[cfg(target_os = "macos")]
     {
         // The system's privacy database opens only with Full Disk Access, and trying asks nobody.

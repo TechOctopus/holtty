@@ -32,6 +32,15 @@ Processes page, where digits go to the filter, use Ctrl+1 to 6, or ⌘ on a Mac)
 closes a page; Backspace goes up a folder. F12 shows or hides a small overlay with what the app itself costs:
 frames per second, time per frame, and its own CPU, memory and threads.
 
+On a Mac the menu bar has what Mac apps have: About, Settings… (⌘,), Services, Hide (⌘H, ⌥⌘H for the
+others), Quit (⌘Q), Close Window (⌘W), Paste and Find Process (⌘F), the pages under View (⌘1 to ⌘6),
+Minimize (⌘M), Zoom, full screen (⌃⌘F) and links to the project under Help.
+
+On a Mac, Holtty asks once for Full Disk Access, which the Disk page needs to measure Desktop, Documents,
+Downloads, iCloud Drive and other apps' data. If you say not now, it does not ask again at start; the Disk
+page has the same request. Releases are all signed with one certificate, so macOS keeps the access across
+updates.
+
 Resting the pointer on a card starts reading its page's processes, so the page opens on its list. On Linux,
 what the Disk page moved to the Trash can be put back from the line that says so. With the system's reduce
 motion setting on (macOS, Windows, GNOME, KDE), nothing twinkles, blinks or fades, and the window is drawn only
@@ -149,6 +158,13 @@ git push origin v0.2.0
 
 The tag sets the version the builds report. A tag with a suffix (`v0.2.0-beta.1`) makes a pre-release, which
 the apps do not update to.
+
+The macOS build is signed with the certificate in the `MACOS_SIGNING_CERT` secret (the `.p12` in base64, its
+password in `MACOS_SIGNING_CERT_PASSWORD`); a tag without it fails rather than publish an ad-hoc signed app.
+macOS keeps Full Disk Access for "this bundle ID signed by this certificate", so keep using the same one: a new
+certificate makes every Mac forget the access once more. A self-signed one is enough for that; a Developer
+ID would also let Holtty be notarized. To sign a local `task bundle` the same way, import the `.p12` into
+your keychain and set `HOLTTY_SIGN_IDENTITY` to its name or SHA-1.
 
 ## How it is built
 

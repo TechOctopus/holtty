@@ -75,6 +75,37 @@ jobs:
           version: 3.x
           repo-token: ${{ github.token }}
 
+      # Releases are signed with one certificate (self-signed is enough), so macOS sees every version as the
+      # same app and keeps its Full Disk Access across updates. Ad hoc, each build would be a new app to it.
+      # The secrets: MACOS_SIGNING_CERT, the .p12 in base64, and MACOS_SIGNING_CERT_PASSWORD.
+      - name: Signing certificate
+        if: runner.os == 'macOS'
+        env:
+          CERT: ${{ secrets.MACOS_SIGNING_CERT }}
+          CERT_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
+        run: |
+          if [ -z "$CERT" ]; then
+            if [ "$GITHUB_REF_TYPE" = tag ]; then
+              echo "::error::No MACOS_SIGNING_CERT secret: an ad-hoc signed release would lose its users' Full Disk Access."
+              exit 1
+            fi
+            echo "::warning::No MACOS_SIGNING_CERT secret: signing ad hoc."
+            exit 0
+          fi
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          pass=$(openssl rand -hex 24)
+          echo "$CERT" | base64 --decode > "$RUNNER_TEMP/signing.p12"
+          security create-keychain -p "$pass" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$pass" "$keychain"
+          security import "$RUNNER_TEMP/signing.p12" -k "$keychain" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/signing.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pass" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          sha1=$(security find-certificate -a -Z "$keychain" | awk '/SHA-1/ { print $NF; exit }')
+          echo "Signing with $sha1"
+          echo "HOLTTY_SIGN_IDENTITY=$sha1" >> "$GITHUB_ENV"
+
       - name: Build
         run: task package
 

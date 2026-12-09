@@ -114,10 +114,17 @@ tasks:
       - for png in assets/icon/macos/*.png; do cp "$png" "{{.ICONSET}}/icon_$(basename "$png")"; done
       - iconutil -c icns "{{.ICONSET}}" -o "{{.APP}}/Contents/Resources/Holtty.icns"
       - rm -rf "{{.ICONSET}}"
-      # Ad-hoc signed, which Apple silicon needs to run it at all. A Developer ID signature and notarization
-      # would also spare people Gatekeeper's warning on first open.
-      - codesign --force --sign - "{{.APP}}/Contents/MacOS/holtty"
-      - codesign --force --sign - "{{.APP}}"
+      # Signed with HOLTTY_SIGN_IDENTITY (a certificate's SHA-1 or name in the keychain), as releases are, or
+      # ad hoc without it, which Apple silicon needs to run it at all. macOS keeps Full Disk Access for the
+      # code signature's requirement: with a certificate that is "this bundle ID, signed by this
+      # certificate", the same for every build, so an update keeps the access. Ad hoc it is the hash of
+      # this one build, and every update loses it. A Developer ID and notarization would also spare people
+      # Gatekeeper's warning on first open.
+      - codesign --force --timestamp=none --sign "${HOLTTY_SIGN_IDENTITY:--}" "{{.APP}}/Contents/MacOS/holtty"
+      - codesign --force --timestamp=none --sign "${HOLTTY_SIGN_IDENTITY:--}" "{{.APP}}"
+      - codesign --verify --strict "{{.APP}}"
+      # What macOS will hold the access to, in the log.
+      - codesign --display --requirements - "{{.APP}}"
 
   package:
     desc: Build this platform's release archive into dist/, as the Release workflow publishes it

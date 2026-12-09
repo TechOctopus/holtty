@@ -20,10 +20,10 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, AnyView, App, Application, Bounds, ClickEvent, Context, Entity, FocusHandle,
-    IntoElement, KeyBinding, KeyDownEvent, Menu, MenuItem, MouseButton, Render, ScrollHandle,
-    Stateful, StyleRefinement, Subscription, Timer, TitlebarOptions, WeakEntity, Window,
-    WindowBounds, WindowDecorations, WindowOptions, actions, canvas, div, point, prelude::*, px,
-    size,
+    IntoElement, KeyBinding, KeyDownEvent, Menu, MenuItem, MouseButton, OsAction, Render,
+    ScrollHandle, Stateful, StyleRefinement, Subscription, SystemMenuType, Timer, TitlebarOptions,
+    WeakEntity, Window, WindowBounds, WindowDecorations, WindowOptions, actions, canvas, div,
+    point, prelude::*, px, size,
 };
 use holtty_core::matrix::Paint;
 use holtty_core::ramp;
@@ -38,7 +38,33 @@ use crate::themes::Themes;
 use crate::update::{Status, Updater};
 use crate::widgets::{CARD, caption, caption_hint, card, chips, kv, meter_row, reading, value};
 
-actions!(holtty, [Quit, About, CheckForUpdates, Settings]);
+actions!(
+    holtty,
+    [
+        Quit,
+        About,
+        CheckForUpdates,
+        Settings,
+        // The rest are the macOS menu bar's: the app, the window, and the pages.
+        Hide,
+        HideOthers,
+        ShowAll,
+        CloseWindow,
+        Minimize,
+        Zoom,
+        ToggleFullScreen,
+        Paste,
+        FindProcess,
+        ShowProcesses,
+        ShowMemory,
+        ShowGpu,
+        ShowTemperature,
+        ShowDisk,
+        ShowNetwork,
+        OpenWebsite,
+        ReportIssue,
+    ]
+);
 
 /// Time between twinkle frames (8 a second; the slowest spark takes seconds to fade, so more frames would
 /// only redraw the window more often). The readings themselves come once a second.
@@ -71,8 +97,9 @@ struct Dashboard {
     pub updater: Updater,
     /// The color themes, the chosen one and the appearance.
     pub themes: Themes,
-    /// The first-start welcome is still to be shown (on a Mac without Full Disk Access).
-    welcome: bool,
+    /// The Full Disk Access dialog: up by itself on a Mac's first start without access, later only when the
+    /// Disk page asks.
+    ask: pages::Ask,
     /// Whether a window shows the dashboard. On a Mac, closing the window keeps Holtty recording in the
     /// Dock; clicking the icon opens the window again on the same history.
     shown: bool,
@@ -210,6 +237,7 @@ impl Dashboard {
                         | d.stats.poll()
                         | d.updater.poll()
                         | (d.shown && d.themes.poll());
+                    fresh |= d.follow_access();
                     while let Ok(snap) = d.readings.try_recv() {
                         theme::set_vitals(snap.cpu.usage, snap.temperature.cpu);
                         d.history.push(Point::from(&snap));
@@ -293,7 +321,11 @@ impl Dashboard {
             fit: Rc::default(),
             updater: Updater::new(),
             themes: Themes::load(),
-            welcome: welcome_file().is_some_and(|f| !f.exists()),
+            ask: if welcomed() {
+                pages::Ask::No
+            } else {
+                pages::Ask::Open
+            },
         }
     }
 
@@ -322,15 +354,6 @@ impl Dashboard {
         }
         self.save_history();
     }
-
-    /// "Not now" on the welcome: it does not come back.
-    pub fn dismiss_welcome(&mut self) {
-        self.welcome = false;
-        if let Some(f) = welcome_file() {
-            let _ = f.parent().map(std::fs::create_dir_all);
-            let _ = std::fs::write(f, b"");
-        }
-    }
 }
 
 /// Where the recent readings are saved.
@@ -345,12 +368,29 @@ fn load_history() -> Vec<Point> {
         .unwrap_or_default()
 }
 
-/// Marks that the welcome was dismissed. Only a Mac has something to ask on the first start.
+/// Marks that the Full Disk Access dialog was answered, or that access was on: it is not put up at start again.
 fn welcome_file() -> Option<std::path::PathBuf> {
-    if !cfg!(target_os = "macos") {
-        return None;
+    if cfg!(target_os = "macos") {
+        Some(std::env::home_dir()?.join("Library/Application Support/Holtty/welcomed"))
+    } else {
+        Some(pages::saved_dir()?.join("welcomed"))
     }
-    Some(std::env::home_dir()?.join("Library/Application Support/Holtty/welcomed"))
+}
+
+/// Whether Holtty has asked for Full Disk Access before (or had it).
+fn welcomed() -> bool {
+    welcome_file().is_none_or(|f| f.exists())
+}
+
+/// Do not put the Full Disk Access dialog up at start again.
+pub fn mark_welcomed() {
+    if welcomed() {
+        return;
+    }
+    if let Some(f) = welcome_file() {
+        let _ = f.parent().map(std::fs::create_dir_all);
+        let _ = std::fs::write(f, b"");
+    }
 }
 
 impl Render for Dashboard {
@@ -385,22 +425,21 @@ impl Render for Dashboard {
         // Focus is kept under the title bar: a press where focus is taken counts as handled, and on Windows
         // a handled press on the bar never reaches the system, which moves the window and runs its buttons.
         let body = body.track_focus(&self.focus);
-        let shell = theme::with_font(theme::tabular(div()))
-            .on_action(cx.listener(|d, _: &About, _, cx| {
-                d.open(Page::About);
-                cx.notify();
-            }))
-            .on_action(cx.listener(|d, _: &Settings, _, cx| {
-                d.open(Page::Settings);
-                cx.notify();
-            }))
-            .on_action(cx.listener(|d, _: &CheckForUpdates, _, cx| {
-                d.updater.check();
-                d.open(Page::About);
-                cx.notify();
-            }))
+        let shell = theme::with_font(theme::tabular(div()));
+        let shell = window_actions(shell, cx)
             .on_key_down(cx.listener(|d, ev: &KeyDownEvent, _, cx| {
                 let k = &ev.keystroke;
+                // The Full Disk Access dialog takes the keys while it is up: Esc for "Not now", Return to
+                // open System Settings.
+                if d.asking() {
+                    match k.key.as_str() {
+                        "escape" => d.dismiss_access(),
+                        "enter" => d.open_access_settings(cx),
+                        _ => return,
+                    }
+                    cx.notify();
+                    return;
+                }
                 // F12 is for developers: the overlay is hidden until it is pressed.
                 if k.key == "f12" {
                     d.stats.shown = !d.stats.shown;
@@ -543,6 +582,7 @@ impl Dashboard {
             .child(self.sparkle.clone())
             .child(scanlines)
             .children(overlay)
+            .children(self.access_dialog(cx))
     }
 
     /// The cards, laid out for the window; [`CardsView`] draws them.
@@ -687,12 +727,6 @@ impl Dashboard {
             gpu.into_any_element(),
             temp.into_any_element(),
         ];
-        // The welcome: before anything else, what a Mac needs Holtty to be given.
-        let root = if self.welcome && self.pages.disk.limited() {
-            root.child(pages::access_notice("welcome", true, cx).flex_shrink_0())
-        } else {
-            root
-        };
         frame
             .child(scroll(grid(root, wide, top, storage, network)))
             .child(check)
@@ -1028,6 +1062,154 @@ fn network_card(cards: &Cards, full: bool, graph: Graph) -> gpui::Div {
     )
 }
 
+/// What the window answers from the menu bar and its shortcuts: closing, minimizing and zooming it, pasting
+/// into the Processes filter, and the cards' pages.
+fn window_actions(shell: gpui::Div, cx: &mut Context<Dashboard>) -> gpui::Div {
+    let page = |page: Page| {
+        move |d: &mut Dashboard, cx: &mut Context<Dashboard>| {
+            d.open(page);
+            cx.notify();
+        }
+    };
+    let (processes, memory, gpu, temperature, disk, network) = (
+        page(Page::Processes),
+        page(Page::Memory),
+        page(Page::Gpu),
+        page(Page::Temperature),
+        page(Page::Disk),
+        page(Page::Network),
+    );
+    shell
+        .on_action(|_: &CloseWindow, window, _| window.remove_window())
+        .on_action(|_: &Minimize, window, _| window.minimize_window())
+        .on_action(|_: &Zoom, window, _| window.zoom_window())
+        .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())
+        .on_action(cx.listener(|d, _: &Paste, _, cx| {
+            if d.pages.page == Some(Page::Processes)
+                && let Some(text) = cx.read_from_clipboard().and_then(|c| c.text())
+            {
+                d.type_filter(text.trim());
+                cx.notify();
+            }
+        }))
+        .on_action(cx.listener(move |d, _: &FindProcess, _, cx| processes(d, cx)))
+        .on_action(cx.listener(move |d, _: &ShowProcesses, _, cx| processes(d, cx)))
+        .on_action(cx.listener(move |d, _: &ShowMemory, _, cx| memory(d, cx)))
+        .on_action(cx.listener(move |d, _: &ShowGpu, _, cx| gpu(d, cx)))
+        .on_action(cx.listener(move |d, _: &ShowTemperature, _, cx| temperature(d, cx)))
+        .on_action(cx.listener(move |d, _: &ShowDisk, _, cx| disk(d, cx)))
+        .on_action(cx.listener(move |d, _: &ShowNetwork, _, cx| network(d, cx)))
+}
+
+/// Show `page` from the menu bar, opening the window first if it was closed (a Mac app lives on in the Dock).
+fn show_page(cx: &mut App, page: Page, check_updates: bool) {
+    if cx.windows().is_empty() {
+        open_main(cx);
+    }
+    if let Some(d) = cx.try_global::<Kept>().map(|k| k.0.clone()) {
+        d.update(cx, |d, cx| {
+            if check_updates {
+                d.updater.check();
+            }
+            d.open(page);
+            cx.notify();
+        });
+    }
+    cx.activate(true);
+}
+
+/// The app's actions, their shortcuts, and on a Mac the menu bar, laid out as Mac apps lay it out.
+fn app_menus(cx: &mut App) {
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &About, cx| show_page(cx, Page::About, false));
+    cx.on_action(|_: &CheckForUpdates, cx| show_page(cx, Page::About, true));
+    cx.on_action(|_: &Settings, cx| show_page(cx, Page::Settings, false));
+    cx.on_action(|_: &Hide, cx| cx.hide());
+    cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+    cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+    cx.on_action(|_: &OpenWebsite, cx| cx.open_url(update::REPO));
+    cx.on_action(|_: &ReportIssue, cx| cx.open_url(&format!("{}/issues/new", update::REPO)));
+    // ⌘, on a Mac, Ctrl+, elsewhere.
+    cx.bind_keys([KeyBinding::new("secondary-,", Settings, None)]);
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    cx.bind_keys([
+        KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("cmd-h", Hide, None),
+        KeyBinding::new("alt-cmd-h", HideOthers, None),
+        KeyBinding::new("cmd-w", CloseWindow, None),
+        KeyBinding::new("cmd-m", Minimize, None),
+        KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
+        KeyBinding::new("cmd-v", Paste, None),
+        KeyBinding::new("cmd-f", FindProcess, None),
+        KeyBinding::new("cmd-1", ShowProcesses, None),
+        KeyBinding::new("cmd-2", ShowMemory, None),
+        KeyBinding::new("cmd-3", ShowGpu, None),
+        KeyBinding::new("cmd-4", ShowTemperature, None),
+        KeyBinding::new("cmd-5", ShowDisk, None),
+        KeyBinding::new("cmd-6", ShowNetwork, None),
+    ]);
+    cx.set_menus(vec![
+        Menu {
+            name: "Holtty".into(),
+            items: vec![
+                MenuItem::action("About Holtty", About),
+                MenuItem::action("Check for Updates…", CheckForUpdates),
+                MenuItem::separator(),
+                MenuItem::action("Settings…", Settings),
+                MenuItem::separator(),
+                MenuItem::os_submenu("Services", SystemMenuType::Services),
+                MenuItem::separator(),
+                MenuItem::action("Hide Holtty", Hide),
+                MenuItem::action("Hide Others", HideOthers),
+                MenuItem::action("Show All", ShowAll),
+                MenuItem::separator(),
+                MenuItem::action("Quit Holtty", Quit),
+            ],
+        },
+        Menu {
+            name: "File".into(),
+            items: vec![MenuItem::action("Close Window", CloseWindow)],
+        },
+        Menu {
+            name: "Edit".into(),
+            items: vec![
+                MenuItem::os_action("Paste", Paste, OsAction::Paste),
+                MenuItem::separator(),
+                MenuItem::action("Find Process…", FindProcess),
+            ],
+        },
+        Menu {
+            name: "View".into(),
+            items: vec![
+                MenuItem::action("Processes", ShowProcesses),
+                MenuItem::action("Memory", ShowMemory),
+                MenuItem::action("GPU", ShowGpu),
+                MenuItem::action("Temperature", ShowTemperature),
+                MenuItem::action("Disk", ShowDisk),
+                MenuItem::action("Network", ShowNetwork),
+            ],
+        },
+        // Named "Window", macOS fills it in with the open window and its own entries (Enter Full Screen,
+        // Bring All to Front, tiling).
+        Menu {
+            name: "Window".into(),
+            items: vec![
+                MenuItem::action("Minimize", Minimize),
+                MenuItem::action("Zoom", Zoom),
+            ],
+        },
+        Menu {
+            name: "Help".into(),
+            items: vec![
+                MenuItem::action("Holtty on GitHub", OpenWebsite),
+                MenuItem::action("Report an Issue…", ReportIssue),
+            ],
+        },
+    ]);
+}
+
 /// The dashboard, kept while its window is closed (macOS), so it goes on recording.
 struct Kept(gpui::Entity<Dashboard>);
 impl gpui::Global for Kept {}
@@ -1079,24 +1261,7 @@ fn main() {
         }
     });
     app.run(|cx: &mut App| {
-        cx.on_action(|_: &Quit, cx| cx.quit());
-        if cfg!(target_os = "macos") {
-            cx.bind_keys([
-                KeyBinding::new("cmd-q", Quit, None),
-                KeyBinding::new("cmd-,", Settings, None),
-            ]);
-            cx.set_menus(vec![Menu {
-                name: "Holtty".into(),
-                items: vec![
-                    MenuItem::action("About Holtty", About),
-                    MenuItem::action("Check for Updates…", CheckForUpdates),
-                    MenuItem::separator(),
-                    MenuItem::action("Settings…", Settings),
-                    MenuItem::separator(),
-                    MenuItem::action("Quit Holtty", Quit),
-                ],
-            }]);
-        }
+        app_menus(cx);
         open_main(cx);
         cx.on_window_closed(|cx| {
             if !cx.windows().is_empty() {

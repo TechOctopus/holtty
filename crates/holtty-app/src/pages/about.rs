@@ -10,7 +10,7 @@ use crate::Dashboard;
 use crate::theme::{space, text};
 use crate::update::{REPO, Status, VERSION};
 
-static ICON: LazyLock<Arc<Image>> = LazyLock::new(|| {
+pub(super) static ICON: LazyLock<Arc<Image>> = LazyLock::new(|| {
     Arc::new(Image::from_bytes(
         ImageFormat::Png,
         include_bytes!("../../../../assets/icon/png/128.png").to_vec(),

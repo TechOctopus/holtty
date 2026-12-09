@@ -267,6 +267,11 @@ impl DiskView {
         self.access == Some(false)
     }
 
+    /// Whether Holtty has Full Disk Access (on a Mac).
+    pub fn granted(&self) -> bool {
+        self.access == Some(true)
+    }
+
     /// The saved scan of a drive.
     pub fn summary_of(&self, mount: &str) -> Option<&Summary> {
         self.summaries.get(mount)
@@ -1181,7 +1186,7 @@ impl Dashboard {
             )
             .when(
                 v.limited() && v.mount() == v.main.as_deref().unwrap_or_default(),
-                |el| el.child(super::access_notice("disk-access", false, cx).mt(space::S)),
+                |el| el.child(super::access::banner(cx).mt(space::S)),
             );
 
         // Categories beside the folders, or above them when the window is too narrow for both.
