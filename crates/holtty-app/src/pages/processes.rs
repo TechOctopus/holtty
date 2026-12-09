@@ -11,14 +11,13 @@ use holtty_core::procs::Process;
 use holtty_core::ramp;
 
 use super::kit::{
-    self, VIOLET, armed, card, cell, columns, dots, empty, fg, head, headline, icon_button, muted,
+    self, VIOLET, armed_button, card, cell, columns, empty, fg, head, headline, icon_button, muted,
     name_cell, row, small, tag, tool_button, uptime,
 };
 use super::more;
 use crate::Dashboard;
 use crate::icons::icon;
 use crate::theme::{self, p, space, text};
-use crate::widgets::color;
 
 pub const SHOWN: usize = 60;
 /// Column widths after the name: CPU, dots, memory, age, actions.
@@ -159,10 +158,10 @@ impl Dashboard {
             .take(shown)
             .map(|p| {
                 let tone = match view.sort {
-                    Sort::Memory => VIOLET,
-                    Sort::Cpu => ramp::at(ramp::CPU, (p.cpu * cores).min(100.0)),
+                    Sort::Memory => theme::data(VIOLET),
+                    Sort::Cpu => theme::ramp_color(ramp::CPU, (p.cpu * cores).min(100.0)),
                 };
-                let row = self.process_row(p, dots(metric(p), top_value, tone, 6.), cx);
+                let row = self.process_row(p, kit::dots_raw(metric(p), top_value, tone, 6.), cx);
                 self.pickable(row, p.pid, &order, cx)
             })
             .collect();
@@ -231,7 +230,7 @@ impl Dashboard {
             name = name.child(tag(state, state == "stopped"));
         }
         let cpu_tone = if one_core >= 1.0 {
-            color(ramp::at(ramp::CPU, one_core.min(100.0)))
+            crate::widgets::color_raw(theme::ramp_color(ramp::CPU, one_core.min(100.0)))
         } else {
             fg()
         };
@@ -316,12 +315,11 @@ impl Dashboard {
         });
         let id = (if force { "kill" } else { "quit" }, pid as usize);
         let button = if is_armed {
-            armed(tool_button(
+            armed_button(
                 id,
                 None,
                 format!("{} {pid}?", if force { "Force quit" } else { "Quit" }),
-                false,
-            ))
+            )
         } else if force {
             tool_button(id, None, "Force quit", false).text_color(kit::error_fg())
         } else {
@@ -360,7 +358,7 @@ fn search(filter: &str, time: f32, cx: &mut Context<Dashboard>) -> impl IntoElem
         .gap(space::S)
         .h(theme::FIELD)
         .px(px(10.))
-        .rounded(theme::RADIUS)
+        .rounded(theme::control_radius())
         .border_1()
         .border_color(if filter.is_empty() {
             t.control

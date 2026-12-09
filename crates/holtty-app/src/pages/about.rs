@@ -95,25 +95,15 @@ impl Dashboard {
                     })),
             ),
             Status::Available(v) => Some(
-                kit::accent(kit::tool_button(
-                    "install-update",
-                    Some("download"),
-                    format!("Install {v}"),
-                    false,
-                ))
-                .on_click(cx.listener(|d, _: &ClickEvent, _, cx| {
-                    d.updater.install();
-                    cx.notify();
-                })),
+                kit::accent_button("install-update", Some("download"), format!("Install {v}"))
+                    .on_click(cx.listener(|d, _: &ClickEvent, _, cx| {
+                        d.updater.install();
+                        cx.notify();
+                    })),
             ),
             Status::Ready(_) => Some(
-                kit::accent(kit::tool_button(
-                    "restart",
-                    Some("refresh"),
-                    "Restart to update",
-                    false,
-                ))
-                .on_click(cx.listener(|d, _: &ClickEvent, _, cx| d.restart(cx))),
+                kit::accent_button("restart", Some("refresh"), "Restart to update")
+                    .on_click(cx.listener(|d, _: &ClickEvent, _, cx| d.restart(cx))),
             ),
             Status::Off | Status::Checking | Status::Installing(..) => None,
         };

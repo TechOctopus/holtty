@@ -1,0 +1,66 @@
+{
+  "name": "Paper",
+  "style": {
+    "dotShape": "rounded",
+    "dotScale": 1.0,
+    "glow": 0.0,
+    "meterStyle": "dots",
+    "radius": "crisp",
+    "cardStyle": "brutal",
+    "font": "serif",
+    "displayWeight": "semibold",
+    "texture": "grain",
+    "textureOpacity": 0.09
+  },
+  "data": {
+    "mode": "muted",
+    "tint": 0.65,
+    "spark": "#1f1912",
+    "ramps": {
+      "cpu": ["#2d6a4f", "#b07d2b", "#b83b24"],
+      "temp": ["#26547c", "#3a7ca5", "#c48a28", "#b83b24"],
+      "mem": ["#7a3548", "#a84448", "#c23b2b"],
+      "gpu": ["#346751", "#558b2f", "#9e9d24"],
+      "disk": ["#9c7a4c", "#bf6b2a", "#a63429"],
+      "down": ["#1f6e62", "#2b8a7a", "#4da697"],
+      "up": ["#5e3c78", "#804e9e", "#a870c2"],
+      "avail": ["#8f6b24", "#b88a2e", "#cc9c3b"],
+      "cached": ["#245b78", "#357ca1", "#4c9ac2"],
+      "free": ["#386641", "#558b4e", "#76a866"],
+      "swap": ["#b86324", "#c24424", "#9e2226"]
+    },
+    "categories": {
+      "apps": "#265c8a",
+      "compressed": "#6f4b8c",
+      "files": "#b86b28",
+      "kernel": "#b03a48"
+    }
+  },
+  "light": {
+    "canvas": "#ede4d3",
+    "accent": "#c04824",
+    "dotGain": 1.75,
+    "style": {
+      "canvasGradient": "#e4d9c4"
+    },
+    "colors": {
+      "surface": "#faf5ea",
+      "raised": "#fffdf7",
+      "text": "#221b13",
+      "textMuted": "#625442",
+      "textFaint": "#8f7f69",
+      "border": "#3c2c182e",
+      "control": "#3c2c1854",
+      "controlBackground": "#fffdf7",
+      "hover": "#3c2c1812",
+      "pressed": "#3c2c1822",
+      "selected": "#c048241e",
+      "track": "#3c2c181f",
+      "success": "#2f6b3a",
+      "warning": "#9c5e10",
+      "error": "#a8241e",
+      "shadow": "#3c2c1833",
+      "dot": "#5c4a34"
+    }
+  }
+}

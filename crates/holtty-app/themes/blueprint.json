@@ -1,0 +1,98 @@
+{
+  "name": "Blueprint",
+  "style": {
+    "dotShape": "rounded",
+    "dotScale": 0.96,
+    "glow": 1.15,
+    "meterStyle": "bars",
+    "radius": "sharp",
+    "cardStyle": "flat",
+    "font": "mono",
+    "displayWeight": "light",
+    "texture": "grid",
+    "textureOpacity": 0.085
+  },
+  "dark": {
+    "canvas": "#082040",
+    "accent": "#5ce1ff",
+    "dotGain": 1.4,
+    "style": {
+      "canvasGradient": "#05142b"
+    },
+    "data": {
+      "mode": "duotone",
+      "secondary": "#ff9e44",
+      "tint": 0.88,
+      "spark": "#ffffff",
+      "ramps": {
+        "cpu": ["#3ec8ff", "#a8ecff", "#ff9e44"],
+        "temp": ["#3ec8ff", "#88e6ff", "#ffd166", "#ff6b4a"],
+        "mem": ["#5ce1ff", "#9ceeff", "#ff9e44"],
+        "gpu": ["#29b6f6", "#7ce8ff", "#e0f9ff"],
+        "disk": ["#6bdcff", "#ffd166", "#ff7a45"],
+        "down": ["#1f96cc", "#5ce1ff", "#d4f7ff"],
+        "up": ["#c46a20", "#ff9e44", "#ffe0b2"]
+      },
+      "categories": {
+        "apps": "#5ce1ff",
+        "compressed": "#8cc8ff",
+        "files": "#ffd166",
+        "kernel": "#ff7a45"
+      }
+    },
+    "colors": {
+      "surface": "#0b2952",
+      "raised": "#103466",
+      "text": "#edf6ff",
+      "textMuted": "#9ac0e6",
+      "textFaint": "#6491be",
+      "border": "#8fd4ff33",
+      "control": "#8fd4ff52",
+      "controlBackground": "#8fd4ff12",
+      "hover": "#8fd4ff1a",
+      "pressed": "#8fd4ff2e",
+      "selected": "#5ce1ff28",
+      "track": "#8fd4ff29",
+      "success": "#52f2c8",
+      "warning": "#ffc857",
+      "error": "#ff6b57",
+      "shadow": "#020b1a88",
+      "dot": "#9ce0ff"
+    }
+  },
+  "light": {
+    "canvas": "#edf4fc",
+    "accent": "#0a58ca",
+    "dotGain": 1.55,
+    "style": {
+      "glow": 0.0,
+      "canvasGradient": "#e1ecf8",
+      "textureOpacity": 0.06
+    },
+    "data": {
+      "mode": "duotone",
+      "secondary": "#d95d1e",
+      "tint": 0.88,
+      "ramps": {
+        "cpu": ["#0a58ca", "#1e88e5", "#d95d1e"],
+        "temp": ["#0a58ca", "#2196f3", "#e68a00", "#c62828"],
+        "down": ["#0a58ca", "#1976d2", "#42a5f5"],
+        "up": ["#b84a14", "#d95d1e", "#f57c00"]
+      }
+    },
+    "colors": {
+      "surface": "#f7fbff",
+      "raised": "#ffffff",
+      "text": "#092140",
+      "textMuted": "#3d5e87",
+      "textFaint": "#6d8bb0",
+      "border": "#0a4a9e2b",
+      "control": "#0a4a9e45",
+      "hover": "#0a4a9e0f",
+      "pressed": "#0a4a9e1f",
+      "selected": "#0a58ca1c",
+      "track": "#0a4a9e1c",
+      "dot": "#2d6bb3"
+    }
+  }
+}

@@ -1238,7 +1238,7 @@ impl Dashboard {
                 .gap(space::S)
                 .h(px(32.))
                 .px(space::S)
-                .rounded(theme::RADIUS)
+                .rounded(theme::control_radius())
                 .cursor_pointer()
                 .text_color(if on { fg() } else { muted() })
                 .when(on, |el| {
@@ -1751,16 +1751,11 @@ impl Dashboard {
             div()
                 .absolute()
                 .right_0()
-                .rounded(theme::RADIUS)
+                .rounded(theme::control_radius())
                 .bg(p().surface)
                 .child(
-                    kit::armed(tool_button(
-                        ("disk-trash", k),
-                        None,
-                        format!("{verb}?"),
-                        false,
-                    ))
-                    .on_click(on_click),
+                    kit::armed_button(("disk-trash", k), None, format!("{verb}?"))
+                        .on_click(on_click),
                 )
                 .into_any_element()
         } else {
@@ -1809,18 +1804,17 @@ impl Dashboard {
             (false, true) => "Empty the Trash".to_string(),
             (false, false) => format!("Clear all {lower}"),
         };
-        let b = tool_button("disk-clear", None, label, false).on_click(cx.listener(
-            move |d, _: &ClickEvent, _, cx| {
-                if d.press(&format!("clear:{cat}")) {
-                    d.pages.disk.clear(cat);
-                }
-                cx.notify();
-            },
-        ));
-        if armed {
-            kit::armed(b).into_any_element()
+        let b = if armed {
+            kit::armed_button("disk-clear", None, label)
         } else {
-            b.text_color(kit::error_fg()).into_any_element()
-        }
+            tool_button("disk-clear", None, label, false).text_color(kit::error_fg())
+        };
+        b.on_click(cx.listener(move |d, _: &ClickEvent, _, cx| {
+            if d.press(&format!("clear:{cat}")) {
+                d.pages.disk.clear(cat);
+            }
+            cx.notify();
+        }))
+        .into_any_element()
     }
 }

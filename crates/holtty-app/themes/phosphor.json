@@ -1,0 +1,62 @@
+{
+  "name": "Phosphor",
+  "style": {
+    "dotShape": "square",
+    "dotScale": 1.12,
+    "glow": 1.9,
+    "meterStyle": "bars",
+    "radius": "sharp",
+    "cardStyle": "glow",
+    "font": "mono",
+    "displayWeight": "medium",
+    "texture": "scanlines",
+    "textureOpacity": 0.16
+  },
+  "data": {
+    "mode": "monochrome",
+    "tint": 0.92,
+    "spark": "#e4ffec",
+    "ramps": {
+      "cpu": ["#0e6b36", "#2be876", "#a8ffca"],
+      "temp": ["#167a42", "#4bff88", "#d2ff8a"],
+      "mem": ["#126b39", "#34e87f", "#9cffc4"],
+      "gpu": ["#0f6132", "#39ff88", "#c2ffd9"],
+      "disk": ["#186e3b", "#3ee87e", "#b5ff94"],
+      "down": ["#0f6938", "#34f584", "#b2ffcf"],
+      "up": ["#1f7a3e", "#6dff7a", "#e0ffa8"]
+    },
+    "categories": {
+      "apps": "#39ff88",
+      "compressed": "#1fd16c",
+      "files": "#82ff9e",
+      "kernel": "#c8ff9c"
+    }
+  },
+  "dark": {
+    "canvas": "#020603",
+    "accent": "#39ff88",
+    "dotGain": 1.45,
+    "style": {
+      "canvasGradient": "#051008"
+    },
+    "colors": {
+      "surface": "#040f08",
+      "raised": "#07180d",
+      "text": "#c4ffd8",
+      "textMuted": "#6cd491",
+      "textFaint": "#3b8054",
+      "border": "#39ff882b",
+      "control": "#39ff8847",
+      "controlBackground": "#39ff880d",
+      "hover": "#39ff8818",
+      "pressed": "#39ff882c",
+      "selected": "#39ff8824",
+      "track": "#39ff8826",
+      "success": "#39ff88",
+      "warning": "#d8ff5e",
+      "error": "#ff6b6b",
+      "shadow": "#39ff8822",
+      "dot": "#39ff88"
+    }
+  }
+}

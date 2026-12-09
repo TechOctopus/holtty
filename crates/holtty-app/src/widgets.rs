@@ -1,22 +1,28 @@
-//! Card building blocks: frame, big reading, captions, key/value rows, segmented meters, the per-core grid.
+//! Card building blocks: frame, big reading, captions, key/value rows, themed meters, the per-core grid.
 
 use gpui::{
-    Div, FontWeight, Hsla, IntoElement, Rgba, canvas, div, fill, point, prelude::*, px, size,
+    Div, FontWeight, Hsla, IntoElement, Rgba, canvas, div, fill, linear_color_stop,
+    linear_gradient, point, prelude::*, px, size,
 };
 use holtty_core::ramp::{self, Ramp, Rgb};
 use holtty_core::view::{Chip, Meter};
 
-use crate::theme::{self, p, space, text};
+use crate::theme::{self, DotShape, MeterStyle, p, space, text};
 
 /// The group an openable card puts its children in, so they can react to the pointer over the whole card.
 pub const CARD: &str = "card";
 
-/// A data color (ramp, category, status) for the current canvas.
+/// A data color (ramp, category, status) for the current theme and canvas.
 pub fn color(c: Rgb) -> Hsla {
     alpha(c, 1.0)
 }
 
-/// A data color at an opacity, deepened on the light canvas like [`color`].
+/// An already-themed `Rgb` color as opaque `Hsla` (no further `theme::data` transform).
+pub fn color_raw(c: Rgb) -> Hsla {
+    theme::rgb_to_hsla(c, 1.0)
+}
+
+/// A data color at an opacity, transformed for the current theme and canvas like [`color`].
 pub fn alpha(c: Rgb, a: f32) -> Hsla {
     let c = theme::data(c);
     Rgba {
@@ -28,33 +34,30 @@ pub fn alpha(c: Rgb, a: f32) -> Hsla {
     .into()
 }
 
-/// A card: a surface one step off the canvas with a hairline edge, its title and a muted line beside it.
+/// A card: styled by the active theme's geometry, border, fill and material, with its title and muted line.
 pub fn card(title: &str, meta: &str) -> Div {
-    let t = p();
-    div()
-        .flex()
-        .flex_col()
-        .gap(space::M)
-        .flex_1()
-        .min_w(px(0.))
-        .p(space::L)
-        .rounded(theme::SURFACE_RADIUS)
-        .border_1()
-        .border_color(t.border)
-        .bg(t.surface)
-        .child(
-            div()
-                .flex()
-                .items_baseline()
-                .gap(space::S)
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(title.to_string()),
-                )
-                .child(meta_line(meta)),
-        )
+    theme::style_card(
+        div()
+            .flex()
+            .flex_col()
+            .gap(space::M)
+            .flex_1()
+            .min_w(px(0.))
+            .p(space::L),
+    )
+    .child(
+        div()
+            .flex()
+            .items_baseline()
+            .gap(space::S)
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(title.to_string()),
+            )
+            .child(meta_line(meta)),
+    )
 }
 
 /// A card's muted line, right-aligned beside its title. Its parts ("Apple M2 Pro · 10 cores · 3.5 GHz") sit on
@@ -97,6 +100,7 @@ pub fn reading(number: &str, unit: &str, full: bool) -> Div {
     } else {
         (text::DISPLAY_COMPACT, text::DISPLAY_COMPACT_LINE)
     };
+    let weight = p().style.display_weight;
     div()
         .flex()
         .items_baseline()
@@ -106,6 +110,7 @@ pub fn reading(number: &str, unit: &str, full: bool) -> Div {
             div()
                 .text_size(size)
                 .line_height(line)
+                .font_weight(weight)
                 .child(number.to_string()),
         )
         .child(
@@ -140,7 +145,7 @@ pub fn keycap(key: impl ToString) -> Div {
         .min_w(px(15.))
         .h(px(15.))
         .px(px(3.))
-        .rounded(theme::TAG_RADIUS)
+        .rounded(theme::tag_radius())
         .border_1()
         .border_color(t.control)
         .text_size(px(10.))
@@ -226,31 +231,91 @@ pub fn kv(label: &str, value: &str) -> Div {
         .child(div().min_w(px(0.)).truncate().child(value.to_string()))
 }
 
-/// A segmented meter: 3 px segments with 1 px gaps, the ramp across the whole width, the rest track.
+/// A themed meter: vertical ticks (`Bars`), a row of LED cells (`Dots`), or a smooth bar (`Solid`).
 pub fn meter(percent: Option<f64>, stops: Ramp, height: f32) -> impl IntoElement {
-    let track = p().track;
+    let t = p();
+    let track = t.track;
+    let meter_style = t.style.meter_style;
+    let dot_shape = t.style.dot_shape;
+    let bar_radius = (t.style.tag_radius * 0.6).min(height * 0.5);
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
-            // One draw order for all of it: see `dots::paint`.
             window.paint_layer(bounds, |window| {
                 let w = f32::from(bounds.size.width);
-                let n = (w / 4.0).floor().max(1.0) as usize;
-                let lit = percent.map_or(0, |p| {
-                    ((p.clamp(0.0, 100.0) / 100.0) * n as f64).round() as usize
-                });
+                if w <= 1.0 {
+                    return;
+                }
+                let share = percent.map_or(0.0, |p| (p.clamp(0.0, 100.0) / 100.0) as f32);
                 let top = stops[stops.len() - 1].0;
-                for i in 0..n {
-                    let c = if i < lit {
-                        color(ramp::at(stops, ((i as f32 + 0.5) / n as f32) * top))
-                    } else {
-                        track
-                    };
-                    let origin = point(bounds.origin.x + px(i as f32 * 4.0), bounds.origin.y);
-                    window.paint_quad(
-                        fill(gpui::Bounds::new(origin, size(px(3.), px(height))), c)
-                            .corner_radii(px(0.5)),
-                    );
+                match meter_style {
+                    MeterStyle::Bars => {
+                        let n = (w / 4.0).floor().max(1.0) as usize;
+                        let lit = (share * n as f32).round() as usize;
+                        for i in 0..n {
+                            let c = if i < lit {
+                                color_raw(theme::ramp_color(
+                                    stops,
+                                    ((i as f32 + 0.5) / n as f32) * top,
+                                ))
+                            } else {
+                                track
+                            };
+                            let origin =
+                                point(bounds.origin.x + px(i as f32 * 4.0), bounds.origin.y);
+                            window.paint_quad(
+                                fill(gpui::Bounds::new(origin, size(px(3.), px(height))), c)
+                                    .corner_radii(px(0.5)),
+                            );
+                        }
+                    }
+                    MeterStyle::Dots => {
+                        let d = (height - 1.0).clamp(4.0, 6.5);
+                        let pitch = d + 2.5;
+                        let n = (w / pitch).floor().max(1.0) as usize;
+                        let lit = (share * n as f32).round() as usize;
+                        let y = bounds.origin.y + px((height - d) * 0.5);
+                        let corner = match dot_shape {
+                            DotShape::Square => px(0.),
+                            DotShape::Rounded => px(d * 0.3),
+                            DotShape::Circle | DotShape::Diamond => px(d * 0.5),
+                        };
+                        for i in 0..n {
+                            let c = if i < lit {
+                                color_raw(theme::ramp_color(
+                                    stops,
+                                    ((i as f32 + 0.5) / n as f32) * top,
+                                ))
+                            } else {
+                                track
+                            };
+                            let origin = point(bounds.origin.x + px(i as f32 * pitch), y);
+                            window.paint_quad(
+                                fill(gpui::Bounds::new(origin, size(px(d), px(d))), c)
+                                    .corner_radii(corner),
+                            );
+                        }
+                    }
+                    MeterStyle::Solid => {
+                        let h = (height * 0.78).max(4.0);
+                        let y = bounds.origin.y + px((height - h) * 0.5);
+                        let r = px(bar_radius.max(h * 0.5));
+                        let full = gpui::Bounds::new(point(bounds.origin.x, y), size(px(w), px(h)));
+                        window.paint_quad(fill(full, track).corner_radii(r));
+                        let fw = (w * share).max(if share > 0.0 { h } else { 0.0 }).min(w);
+                        if fw > 0.5 {
+                            let c0 = color_raw(theme::ramp_color(stops, 0.0));
+                            let c1 = color_raw(theme::ramp_color(stops, share * top));
+                            let fg =
+                                gpui::Bounds::new(point(bounds.origin.x, y), size(px(fw), px(h)));
+                            let grad = linear_gradient(
+                                90.0,
+                                linear_color_stop(c0, 0.0),
+                                linear_color_stop(c1, 1.0),
+                            );
+                            window.paint_quad(fill(fg, grad).corner_radii(r));
+                        }
+                    }
                 }
             });
         },
@@ -333,17 +398,25 @@ pub fn chips(chips: &[Chip], columns: usize) -> Div {
                 .child(
                     div()
                         .flex_shrink_0()
-                        .text_color(c.celsius.map_or(t.fg, |v| color(ramp::at(ramp::TEMP, v))))
+                        .text_color(
+                            c.celsius
+                                .map_or(t.fg, |v| color_raw(theme::ramp_color(ramp::TEMP, v))),
+                        )
                         .child(c.value.clone()),
                 )
         }))
 }
 
-/// A small round mark in a data color: the legend of a graph's series.
-pub fn mark(c: Rgb) -> Div {
+/// A small mark in an already-themed color, shaped to echo the dot matrix.
+pub fn mark_raw(c: Rgb) -> Div {
+    let corner = match p().style.dot_shape {
+        DotShape::Square => px(0.),
+        DotShape::Rounded => px(1.5),
+        DotShape::Circle | DotShape::Diamond => px(3.),
+    };
     div()
         .size(px(6.))
         .flex_shrink_0()
-        .rounded_full()
-        .bg(color(c))
+        .rounded(corner)
+        .bg(color_raw(c))
 }

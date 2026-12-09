@@ -21,7 +21,7 @@ use holtty_core::ramp::Rgb;
 use holtty_core::storage::{self, Usage};
 
 use super::kit::{
-    self, SUCCESS, WARNING, armed, card, cell, columns, dots, empty, fg, head, headline,
+    self, SUCCESS, WARNING, armed_button, card, cell, columns, dots, empty, fg, head, headline,
     icon_button, muted, name_cell, rich, row, selected, small, subhead, swatch, tag, tool_button,
     uptime, warning_fg,
 };
@@ -475,7 +475,7 @@ impl Dashboard {
                 .gap(space::S)
                 .h(px(32.))
                 .px(space::S)
-                .rounded(theme::RADIUS)
+                .rounded(theme::control_radius())
                 .cursor_pointer()
                 .text_color(if on { fg() } else { muted() })
                 .when(on, |el| {
@@ -930,12 +930,7 @@ impl Dashboard {
             cx.notify();
         });
         let button = if is_armed {
-            armed(tool_button(
-                id,
-                None,
-                if force { "Force quit?" } else { "Quit?" },
-                false,
-            ))
+            armed_button(id, None, if force { "Force quit?" } else { "Quit?" })
         } else if force {
             tool_button(id, None, "Force quit", false).text_color(kit::error_fg())
         } else {
@@ -1108,7 +1103,7 @@ pub fn crumb(
         .gap(space::S)
         .h(theme::CONTROL)
         .px(px(6.))
-        .rounded(theme::RADIUS)
+        .rounded(theme::control_radius())
         .max_w(px(280.))
         .cursor_pointer()
         .text_color(if current { fg() } else { muted() })

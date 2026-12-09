@@ -1,7 +1,7 @@
 //! The pages a card opens in a dialog over the dashboard: Processes (the CPU card), Memory (what holds the RAM
 //! and swap), GPU and Network (which processes use them), Temperature (every sensor and fan) and Disk (what fills the drive, by category). Your own processes and apps can be quit with two
 //! clicks, and force quit if they do not quit within 5 seconds. The About page, from the title bar, holds the
-//! version and its updates.
+//! version and its updates; the Settings page, also from the title bar, the color theme and appearance.
 
 mod about;
 mod disk;
@@ -10,6 +10,7 @@ pub mod kit;
 mod memory;
 mod network;
 mod processes;
+mod settings;
 mod temperature;
 
 use std::collections::{HashMap, HashSet};
@@ -58,6 +59,7 @@ pub enum Page {
     Disk,
     Network,
     About,
+    Settings,
 }
 
 impl Page {
@@ -91,13 +93,14 @@ impl Page {
             Page::Disk => "Disk",
             Page::Network => "Network",
             Page::About => "About Holtty",
+            Page::Settings => "Settings",
         }
     }
 
     /// What the page reads along with the process list; `None` for the pages that read no processes.
     fn wants(self) -> Option<Want> {
         match self {
-            Page::Disk | Page::Temperature | Page::About => None,
+            Page::Disk | Page::Temperature | Page::About | Page::Settings => None,
             Page::Network => Some(Want {
                 net: true,
                 gpu: false,
@@ -283,7 +286,7 @@ impl Pages {
             Some(Page::Disk | Page::Memory | Page::Processes) => true,
             Some(Page::Gpu) => self.feed.as_ref().is_none_or(|f| f.gpu.is_none()),
             Some(Page::Network) => self.feed.as_ref().is_none_or(|f| f.net.is_none()),
-            Some(Page::Temperature | Page::About) => false,
+            Some(Page::Temperature | Page::About | Page::Settings) => false,
         }
     }
 }
@@ -449,6 +452,10 @@ impl Dashboard {
             self.open(Page::Processes);
             return true;
         }
+        if shortcut && key == "," {
+            self.open(Page::Settings);
+            return true;
+        }
         let Some(page) = page else {
             return false;
         };
@@ -610,6 +617,7 @@ impl Dashboard {
             Page::Disk => self.disk_page(snap, time, width, cx),
             Page::Network => self.network_page(snap, time, cx),
             Page::About => self.about_page(cx),
+            Page::Settings => self.settings_page(cx),
         };
         let t = p();
         // The title lines up with the cards' left edge and the close button's glyph with their right edge.
@@ -683,7 +691,7 @@ impl Dashboard {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .rounded(theme::SURFACE_RADIUS)
+            .rounded(theme::surface_radius())
             .border_1()
             .border_color(t.control)
             .bg(t.bg)
@@ -801,15 +809,11 @@ pub fn access_notice(
 ) -> gpui::Div {
     use gpui::{ClickEvent, ParentElement, Styled};
     let t = p();
-    let open = kit::accent(kit::tool_button(
-        (id, 0usize),
-        Some("lock"),
-        "Open Full Disk Access",
-        false,
-    ))
-    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
-        cx.open_url(holtty_core::access::SETTINGS_URL);
-    }));
+    let open = kit::accent_button((id, 0usize), Some("lock"), "Open Full Disk Access").on_click(
+        cx.listener(|_, _: &ClickEvent, _, cx| {
+            cx.open_url(holtty_core::access::SETTINGS_URL);
+        }),
+    );
     let later = dismiss.then(|| {
         kit::tool_button((id, 1usize), None, "Not now", false).on_click(cx.listener(
             |d, _: &ClickEvent, _, cx| {
@@ -823,7 +827,7 @@ pub fn access_notice(
         .flex_col()
         .gap(space::S)
         .p(space::M)
-        .rounded(theme::RADIUS)
+        .rounded(theme::control_radius())
         .border_1()
         .border_color(t.accent.opacity(0.35))
         .bg(t.accent.opacity(0.06))
