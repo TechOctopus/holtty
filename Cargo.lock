@@ -2486,7 +2486,7 @@ dependencies = [
 
 [[package]]
 name = "holtty-app"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "embed-resource",
  "env_logger",
@@ -2506,7 +2506,7 @@ dependencies = [
 
 [[package]]
 name = "holtty-cli"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "holtty-core",
  "serde_json",
@@ -2514,7 +2514,7 @@ dependencies = [
 
 [[package]]
 name = "holtty-core"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "libc",
  "serde",
@@ -2525,7 +2525,7 @@ dependencies = [
 
 [[package]]
 name = "holtty-web"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "holtty-core",
  "serde",
