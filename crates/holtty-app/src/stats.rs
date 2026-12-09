@@ -14,7 +14,6 @@ use holtty_core::procs::{Own, OwnUsage};
 use holtty_core::ramp;
 
 use crate::theme::{self, p, space, text};
-use crate::widgets::{alpha, color};
 
 /// Seconds of frame rate kept for the little graph.
 const SECONDS: usize = 30;
@@ -104,7 +103,7 @@ impl Stats {
             return None;
         }
         let fps = self.fps();
-        let tone = ramp::at(
+        let tone = theme::ramp_color(
             ramp::CPU,
             100.0 - 100.0 * (fps as f32 / target as f32).min(1.0),
         );
@@ -126,7 +125,7 @@ impl Stats {
             .flex()
             .flex_col()
             .gap(space::XS)
-            .rounded(theme::RADIUS + px(2.))
+            .rounded(theme::control_radius() + px(2.))
             .border_1()
             .border_color(p().control)
             .bg(p().raised.opacity(0.92))
@@ -146,7 +145,7 @@ impl Stats {
                     .child(
                         div()
                             .text_size(px(22.))
-                            .text_color(color(tone))
+                            .text_color(crate::widgets::color_raw(tone))
                             .child(fps.to_string()),
                     )
                     .child(
@@ -213,7 +212,7 @@ fn history(values: &VecDeque<u32>, target: u32) -> impl IntoElement {
                     });
                     for row in 0..ROWS {
                         let (c, a) = if row < lit {
-                            (ramp::at(ramp::DOWN, row as f32 / ROWS as f32), 0.9)
+                            (theme::ramp_color(ramp::DOWN, row as f32 / ROWS as f32), 0.9)
                         } else {
                             (unlit, 0.08 * gain)
                         };
@@ -221,8 +220,11 @@ fn history(values: &VecDeque<u32>, target: u32) -> impl IntoElement {
                         let cy = f32::from(bounds.size.height) - (row as f32 + 0.5) * pitch;
                         let o = point(bounds.origin.x + px(cx - r), bounds.origin.y + px(cy - r));
                         window.paint_quad(
-                            fill(Bounds::new(o, size(px(2. * r), px(2. * r))), alpha(c, a))
-                                .corner_radii(px(r)),
+                            fill(
+                                Bounds::new(o, size(px(2. * r), px(2. * r))),
+                                theme::rgb_to_hsla(c, a.min(1.0)),
+                            )
+                            .corner_radii(px(r)),
                         );
                     }
                 }

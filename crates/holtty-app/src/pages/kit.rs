@@ -50,16 +50,9 @@ pub fn error_fg() -> Hsla {
     p().error_fg
 }
 
-/// A card on a page: the same surface as the dashboard's cards.
+/// A card on a page: the same surface and material as the dashboard's cards.
 pub fn card() -> Div {
-    let t = p();
-    div()
-        .min_w(px(0.))
-        .p(space::L)
-        .border_1()
-        .border_color(t.border)
-        .rounded(theme::SURFACE_RADIUS)
-        .bg(t.surface)
+    theme::style_card(div().min_w(px(0.)).p(space::L))
 }
 
 /// The status at the top right of a page: a pulsing dot while it is live.
@@ -115,6 +108,7 @@ pub fn headline(main: impl Into<SharedString>, rest: Vec<String>) -> Div {
             div()
                 .text_size(text::DISPLAY)
                 .line_height(text::DISPLAY_LINE)
+                .font_weight(p().style.display_weight)
                 .text_color(fg())
                 .child(main.into()),
         );
@@ -153,6 +147,19 @@ pub fn spinner() -> gpui::AnyElement {
         .into_any_element()
 }
 
+/// What a [`tool_button`] is for, which sets its colors. They are chosen when the button is built: GPUI takes
+/// one hover style per element (a second one panics in debug builds).
+#[derive(Clone, Copy, PartialEq)]
+enum Tone {
+    Plain {
+        pressed: bool,
+    },
+    /// The one thing to do next.
+    Accent,
+    /// The second press of a dangerous button.
+    Armed,
+}
+
 /// A small outlined button, optionally with an icon; `pressed` for toggles that are on.
 pub fn tool_button(
     id: impl Into<ElementId>,
@@ -160,8 +167,64 @@ pub fn tool_button(
     label: impl Into<SharedString>,
     pressed: bool,
 ) -> Stateful<Div> {
+    toned_button(id, glyph, label, Tone::Plain { pressed })
+}
+
+/// The second press of a dangerous button: red, so it is clear what it does.
+pub fn armed_button(
+    id: impl Into<ElementId>,
+    glyph: Option<&'static str>,
+    label: impl Into<SharedString>,
+) -> Stateful<Div> {
+    toned_button(id, glyph, label, Tone::Armed)
+}
+
+/// A button for the one thing to do next (install the update, restart into it): in the accent color.
+pub fn accent_button(
+    id: impl Into<ElementId>,
+    glyph: Option<&'static str>,
+    label: impl Into<SharedString>,
+) -> Stateful<Div> {
+    toned_button(id, glyph, label, Tone::Accent)
+}
+
+fn toned_button(
+    id: impl Into<ElementId>,
+    glyph: Option<&'static str>,
+    label: impl Into<SharedString>,
+    tone: Tone,
+) -> Stateful<Div> {
     let t = p();
-    let (hover, down) = (t.hover, t.pressed);
+    // Edge, fill, text, and the fills under the pointer and while held down.
+    let (edge, bg, fg, hover, hover_fg, down) = match tone {
+        Tone::Plain { pressed } => (
+            t.control,
+            if pressed { t.selected } else { t.control_bg },
+            if pressed { t.fg } else { t.muted },
+            t.hover,
+            t.fg,
+            t.pressed,
+        ),
+        Tone::Accent => {
+            let a = theme::live_accent();
+            (
+                a.opacity(0.5),
+                a.opacity(0.14),
+                a,
+                a.opacity(0.22),
+                a,
+                a.opacity(0.3),
+            )
+        }
+        Tone::Armed => (
+            alpha(ERROR, 0.45),
+            alpha(ERROR, SURFACE),
+            t.error_fg,
+            alpha(ERROR, 0.22),
+            t.error_fg,
+            alpha(ERROR, 0.3),
+        ),
+    };
     div()
         .id(id)
         .flex()
@@ -171,39 +234,18 @@ pub fn tool_button(
         .flex_shrink_0()
         .h(theme::CONTROL)
         .px(px(10.))
-        .rounded(theme::RADIUS)
+        .rounded(theme::control_radius())
         .border_1()
-        .border_color(t.control)
-        .bg(if pressed { t.selected } else { t.control_bg })
+        .border_color(edge)
+        .bg(bg)
         .font_weight(FontWeight::MEDIUM)
-        .text_color(if pressed { t.fg } else { t.muted })
+        .text_color(fg)
         .whitespace_nowrap()
         .cursor_pointer()
-        .hover(move |s| s.bg(hover).text_color(p().fg))
+        .hover(move |s| s.bg(hover).text_color(hover_fg))
         .active(move |s| s.bg(down))
-        .when_some(glyph, |el, g| {
-            el.child(icon(g, if pressed { t.fg } else { t.muted }).size(theme::ICON_SMALL))
-        })
+        .when_some(glyph, |el, g| el.child(icon(g, fg).size(theme::ICON_SMALL)))
         .child(label.into())
-}
-
-/// The second press of a dangerous button: red, so it is clear what it does.
-pub fn armed(b: Stateful<Div>) -> Stateful<Div> {
-    b.border_color(alpha(ERROR, 0.45))
-        .bg(alpha(ERROR, SURFACE))
-        .text_color(error_fg())
-        .hover(|s| s.bg(alpha(ERROR, 0.22)).text_color(error_fg()))
-        .active(|s| s.bg(alpha(ERROR, 0.3)))
-}
-
-/// A button for the one thing to do next (install the update, restart into it): in the accent color.
-pub fn accent(b: Stateful<Div>) -> Stateful<Div> {
-    let tone = p().accent;
-    b.border_color(tone.opacity(0.5))
-        .bg(tone.opacity(0.14))
-        .text_color(tone)
-        .hover(move |s| s.bg(tone.opacity(0.22)).text_color(tone))
-        .active(move |s| s.bg(tone.opacity(0.3)))
 }
 
 /// A borderless square button with an icon.
@@ -217,7 +259,7 @@ pub fn icon_button(id: impl Into<ElementId>, glyph: &'static str, enabled: bool)
         .justify_center()
         .flex_shrink_0()
         .size(theme::CONTROL)
-        .rounded(theme::RADIUS)
+        .rounded(theme::control_radius())
         .child(icon(glyph, t.muted));
     if enabled {
         b.cursor_pointer()
@@ -257,7 +299,7 @@ pub fn tag(text: impl Into<SharedString>, warn: bool) -> Div {
         .flex_shrink_0()
         .h(theme::TAG)
         .px(px(6.))
-        .rounded(theme::TAG_RADIUS)
+        .rounded(theme::tag_radius())
         .flex()
         .items_center()
         .text_size(text::MICRO)
@@ -271,34 +313,48 @@ pub fn tag(text: impl Into<SharedString>, warn: bool) -> Div {
         .child(text.into())
 }
 
-/// A round-dot meter: 14 dots lit up to `part` of `whole`, the last lit one brightest.
+/// A themed dot meter: 14 dots lit up to `part` of `whole`, the last lit one brightest.
 pub fn dots(part: f64, whole: f64, tone: Rgb, pitch: f32) -> impl IntoElement {
+    dots_raw(part, whole, theme::data(tone), pitch)
+}
+
+/// Same as [`dots`], taking an already-themed color.
+pub fn dots_raw(part: f64, whole: f64, tone: Rgb, pitch: f32) -> impl IntoElement {
     const N: usize = 14;
     let lit = if whole > 0.0 && part > 0.0 {
         ((N as f64 * part / whole).round() as usize).clamp(1, N)
     } else {
         0
     };
-    let (unlit, gain) = (p().dot, p().dot_gain);
+    let t = p();
+    let (unlit, gain, shape) = (t.dot, t.dot_gain, t.style.dot_shape);
+    let spark_tone = theme::spark_color(tone);
     canvas(
         |_, _, _| {},
         move |bounds: Bounds<Pixels>, _, window: &mut Window, _| {
-            // One draw order for all of it: see `dots::paint`.
             window.paint_layer(bounds, |window| {
                 let cy = f32::from(bounds.size.height) / 2.0;
                 for i in 0..N {
                     let (c, r, a) = if i + 1 == lit {
-                        (crate::dots::spark(tone), 1.9, 1.0)
+                        (spark_tone, 1.9, 1.0)
                     } else if i < lit {
                         (tone, 1.8, 1.0)
                     } else {
-                        (unlit, 1.1, 0.14 * gain)
+                        (unlit, 1.1, (0.14 * gain).min(1.0))
                     };
                     let cx = (i as f32 + 0.5) * pitch;
                     let o = point(bounds.origin.x + px(cx - r), bounds.origin.y + px(cy - r));
+                    let corner = match shape {
+                        theme::DotShape::Square => px(0.),
+                        theme::DotShape::Rounded => px(r * 0.45),
+                        theme::DotShape::Circle | theme::DotShape::Diamond => px(r),
+                    };
                     window.paint_quad(
-                        fill(Bounds::new(o, size(px(2. * r), px(2. * r))), alpha(c, a))
-                            .corner_radii(px(r)),
+                        fill(
+                            Bounds::new(o, size(px(2. * r), px(2. * r))),
+                            theme::rgb_to_hsla(c, a),
+                        )
+                        .corner_radii(corner),
                     );
                 }
             });
@@ -350,7 +406,12 @@ pub fn placeholder_rows(n: usize) -> Div {
             .pl(px(6.))
             .border_b_1()
             .border_color(border())
-            .child(div().size(theme::ICON).rounded(theme::TAG_RADIUS).bg(track))
+            .child(
+                div()
+                    .size(theme::ICON)
+                    .rounded(theme::tag_radius())
+                    .bg(track),
+            )
             .child(
                 div()
                     .h(px(8.))
@@ -503,11 +564,11 @@ pub struct Tip(SharedString);
 impl gpui::Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
         let t = p();
-        theme::tabular(div())
+        theme::with_font(theme::tabular(div()))
             .max_w(px(360.))
             .px(space::S)
             .py(space::XS)
-            .rounded(theme::RADIUS)
+            .rounded(theme::control_radius())
             .border_1()
             .border_color(t.control)
             .bg(t.raised)

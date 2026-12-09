@@ -37,6 +37,13 @@ what the Disk page moved to the Trash can be put back from the line that says so
 motion setting on (macOS, Windows, GNOME, KDE), nothing twinkles, blinks or fades, and the window is drawn only
 when a reading arrives; `HOLTTY_REDUCE_MOTION=1` (or `0`) overrides it.
 
+**Settings** (the sliders button in the title bar, or Ctrl/⌘+,) picks the appearance (as the system, light or
+dark) and the color theme: Holtty's own, six more built in, or your own. Your themes are small JSON files in
+the themes folder, a canvas and an accent color being enough; Holtty shows a theme as soon as its file is
+saved. **Copy prompt for an agent** puts a ready prompt on the clipboard: paste it to Claude Code, Codex or
+another agent, say what the theme should look like, and it writes the file and switches Holtty to it. The
+format is in [docs/themes.md](docs/themes.md).
+
 ## Run
 
 The everyday commands are in the [Taskfile](Taskfile.yml), for [Task](https://taskfile.dev) (`brew install

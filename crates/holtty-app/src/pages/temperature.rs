@@ -10,11 +10,10 @@ use holtty_core::sampler::Temperature;
 use holtty_core::view::sensor_label;
 
 use super::kit::{
-    self, card, cell, columns, dots, empty, fg, head, headline, name_cell, row, small, subhead,
+    self, card, cell, columns, empty, fg, head, headline, name_cell, row, small, subhead,
 };
 use crate::Dashboard;
-use crate::theme::space;
-use crate::widgets::color;
+use crate::theme::{self, space};
 
 /// Readings kept per sensor: 10 minutes at one a second.
 const KEPT: usize = 600;
@@ -85,7 +84,7 @@ impl Dashboard {
                         .border_t_1()
                         .border_color(kit::border())
                         .children(t.sensors.iter().map(|s| {
-                            let tone = ramp::at(ramp::TEMP, s.celsius);
+                            let tone = theme::ramp_color(ramp::TEMP, s.celsius);
                             let range = log.range(&s.label).map_or(String::new(), |(lo, hi)| {
                                 if hi - lo < 1.0 {
                                     "steady".into()
@@ -100,7 +99,7 @@ impl Dashboard {
                                     name.clone(),
                                     fg(),
                                 )))
-                                .child(div().w(px(COLS[0])).flex_shrink_0().child(dots(
+                                .child(div().w(px(COLS[0])).flex_shrink_0().child(kit::dots_raw(
                                     s.celsius as f64,
                                     100.0,
                                     tone,
@@ -108,7 +107,7 @@ impl Dashboard {
                                 )))
                                 .child(
                                     cell(COLS[1])
-                                        .text_color(color(tone))
+                                        .text_color(crate::widgets::color_raw(tone))
                                         .child(format!("{:.0}°C", s.celsius)),
                                 )
                                 .child(small(COLS[2], range));
@@ -142,10 +141,10 @@ impl Dashboard {
                                 f.label.clone(),
                                 fg(),
                             )))
-                            .child(div().w(px(COLS[0])).flex_shrink_0().child(dots(
+                            .child(div().w(px(COLS[0])).flex_shrink_0().child(kit::dots_raw(
                                 f.duty.unwrap_or(0.0) as f64,
                                 100.0,
-                                ramp::at(ramp::TEMP, f.duty.unwrap_or(0.0)),
+                                theme::ramp_color(ramp::TEMP, f.duty.unwrap_or(0.0)),
                                 6.,
                             )))
                             .child(cell(COLS[1]).child(speed))

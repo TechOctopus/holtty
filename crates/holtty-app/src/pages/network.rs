@@ -9,16 +9,15 @@ use gpui::{ClickEvent, Context, Div, div, prelude::*, px};
 use holtty_core::Snapshot;
 use holtty_core::format::{bytes, rate};
 use holtty_core::procs::Process;
-use holtty_core::ramp;
 use holtty_core::usage::{NET_ABOUT, NetUse};
 
 use super::kit::{
-    self, card, cell, columns, dots, empty, fg, head, headline, muted, name_cell, row, tool_button,
+    self, card, cell, columns, empty, fg, head, headline, muted, name_cell, row, tool_button,
 };
 use super::more;
 use super::processes::about;
 use crate::Dashboard;
-use crate::theme::{space, text};
+use crate::theme::{self, space, text};
 
 const SHOWN: usize = 40;
 /// Column widths after the name: download, upload, dots, since opened, actions.
@@ -130,11 +129,11 @@ impl Dashboard {
             .take(shown)
             .map(|(u, p)| {
                 let tone = if u.tx > u.rx || (view.sort == Sort::Total && u.tx_total > u.rx_total) {
-                    ramp::theme::UP
+                    theme::network_mark(true)
                 } else {
-                    ramp::theme::DOWN
+                    theme::network_mark(false)
                 };
-                let row = self.traffic_row(u, p, dots(metric(u), top, tone, 6.), cx);
+                let row = self.traffic_row(u, p, kit::dots_raw(metric(u), top, tone, 6.), cx);
                 self.pickable(row, p.pid, &order, cx)
             })
             .collect();

@@ -7,6 +7,7 @@ mod icons;
 mod pages;
 mod stats;
 mod theme;
+mod themes;
 mod titlebar;
 mod update;
 mod widgets;
@@ -33,12 +34,11 @@ use crate::dots::{Fill, Graph, Series, Sparks};
 use crate::pages::{Page, Pages, kit};
 use crate::stats::Stats;
 use crate::theme::{p, space, text};
+use crate::themes::Themes;
 use crate::update::{Status, Updater};
-use crate::widgets::{
-    CARD, caption, caption_hint, card, chips, kv, mark, meter_row, reading, value,
-};
+use crate::widgets::{CARD, caption, caption_hint, card, chips, kv, meter_row, reading, value};
 
-actions!(holtty, [Quit, About, CheckForUpdates]);
+actions!(holtty, [Quit, About, CheckForUpdates, Settings]);
 
 /// Time between twinkle frames (8 a second; the slowest spark takes seconds to fade, so more frames would
 /// only redraw the window more often). The readings themselves come once a second.
@@ -69,6 +69,8 @@ struct Dashboard {
     scroll: ScrollHandle,
     fit: Rc<Cell<Fit>>,
     pub updater: Updater,
+    /// The color themes, the chosen one and the appearance.
+    pub themes: Themes,
     /// The first-start welcome is still to be shown (on a Mac without Full Disk Access).
     welcome: bool,
     /// Whether a window shows the dashboard. On a Mac, closing the window keeps Holtty recording in the
@@ -204,8 +206,12 @@ impl Dashboard {
             loop {
                 Timer::after(wait).await;
                 let alive = this.update(cx, |d, cx| {
-                    let mut fresh = d.poll_pages() | d.stats.poll() | d.updater.poll();
+                    let mut fresh = d.poll_pages()
+                        | d.stats.poll()
+                        | d.updater.poll()
+                        | (d.shown && d.themes.poll());
                     while let Ok(snap) = d.readings.try_recv() {
+                        theme::set_vitals(snap.cpu.usage, snap.temperature.cpu);
                         d.history.push(Point::from(&snap));
                         d.pages.temps.record(&snap.temperature);
                         d.last = Some(snap);
@@ -286,6 +292,7 @@ impl Dashboard {
             scroll: ScrollHandle::new(),
             fit: Rc::default(),
             updater: Updater::new(),
+            themes: Themes::load(),
             welcome: welcome_file().is_some_and(|f| !f.exists()),
         }
     }
@@ -378,9 +385,13 @@ impl Render for Dashboard {
         // Focus is kept under the title bar: a press where focus is taken counts as handled, and on Windows
         // a handled press on the bar never reaches the system, which moves the window and runs its buttons.
         let body = body.track_focus(&self.focus);
-        let shell = theme::tabular(div())
+        let shell = theme::with_font(theme::tabular(div()))
             .on_action(cx.listener(|d, _: &About, _, cx| {
                 d.open(Page::About);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|d, _: &Settings, _, cx| {
+                d.open(Page::Settings);
                 cx.notify();
             }))
             .on_action(cx.listener(|d, _: &CheckForUpdates, _, cx| {
@@ -415,7 +426,7 @@ impl Render for Dashboard {
             .size_full()
             .flex()
             .flex_col()
-            .bg(p().bg)
+            .bg(theme::canvas_bg())
             .text_color(p().fg)
             .text_size(text::UI)
             .children(bar)
@@ -426,13 +437,26 @@ impl Render for Dashboard {
 }
 
 impl Dashboard {
-    /// What the title bar holds besides the window's controls: the update, once there is one to act on,
-    /// and the button to the About page, where updates are looked for and turned on or off.
+    /// What the title bar holds besides the window's controls: the update, once there is one to act on, the
+    /// button to Settings, and the one to the About page, where updates are looked for and turned on or off.
     fn bar_tools(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut tools = Vec::new();
         if let Some(pill) = self.update_pill(cx) {
             tools.push(pill.into_any_element());
         }
+        tools.push(
+            kit::icon_button("settings", "settings", true)
+                .tooltip(kit::tip(format!(
+                    "Settings: theme and appearance ({},)",
+                    kit::SHORTCUT
+                )))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|d, _: &ClickEvent, _, cx| {
+                    d.open(Page::Settings);
+                    cx.notify();
+                }))
+                .into_any_element(),
+        );
         tools.push(
             kit::icon_button("about", "info", true)
                 .tooltip(kit::tip("About Holtty and updates"))
@@ -449,31 +473,23 @@ impl Dashboard {
     /// "Update to 0.2.0", "Updating… 40%" or "Restart to update", in the title bar.
     fn update_pill(&self, cx: &mut Context<Self>) -> Option<Stateful<gpui::Div>> {
         let pill = match &self.updater.status {
-            Status::Available(v) => kit::accent(kit::tool_button(
-                "update",
-                Some("download"),
-                format!("Update to {v}"),
-                false,
-            ))
-            .tooltip(kit::tip(format!("Download and install Holtty {v}")))
-            .on_click(cx.listener(|d, _: &ClickEvent, _, cx| {
-                d.updater.install();
-                cx.notify();
-            })),
+            Status::Available(v) => {
+                kit::accent_button("update", Some("download"), format!("Update to {v}"))
+                    .tooltip(kit::tip(format!("Download and install Holtty {v}")))
+                    .on_click(cx.listener(|d, _: &ClickEvent, _, cx| {
+                        d.updater.install();
+                        cx.notify();
+                    }))
+            }
             Status::Installing(_, k) => {
                 kit::tool_button("update", None, format!("Updating… {:.0}%", k * 100.), false)
                     .cursor_default()
             }
-            Status::Ready(v) => kit::accent(kit::tool_button(
-                "update",
-                Some("refresh"),
-                "Restart to update",
-                false,
-            ))
-            .tooltip(kit::tip(format!(
-                "Holtty {v} is installed: restart to use it"
-            )))
-            .on_click(cx.listener(|d, _: &ClickEvent, _, cx| d.restart(cx))),
+            Status::Ready(v) => kit::accent_button("update", Some("refresh"), "Restart to update")
+                .tooltip(kit::tip(format!(
+                    "Holtty {v} is installed: restart to use it"
+                )))
+                .on_click(cx.listener(|d, _: &ClickEvent, _, cx| d.restart(cx))),
             _ => return None,
         };
         Some(pill.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
@@ -503,11 +519,29 @@ impl Dashboard {
             .last
             .as_ref()
             .and_then(|snap| self.page_overlay(snap, time, window.viewport_size(), cx));
+        let backdrop = canvas(
+            |_, _, _| {},
+            |bounds, _, window, _| dots::paint_backdrop(window, bounds),
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+        let scanlines = canvas(
+            |_, _, _| {},
+            |bounds, _, window, _| dots::paint_overlay(window, bounds),
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
         let cards = AnyView::from(self.cards.clone())
             .cached(StyleRefinement::default().flex_1().min_h(px(0.)).w_full());
         frame
+            .child(backdrop)
             .child(cards)
             .child(self.sparkle.clone())
+            .child(scanlines)
             .children(overlay)
     }
 
@@ -559,6 +593,7 @@ impl Dashboard {
         // or the graphs keep showing the old picture.
         let data_key = self.last.as_ref().map_or(1u64, |s| s.at_ms.wrapping_add(2))
             ^ (u64::from(theme::dark()) << 63)
+            ^ theme::revision().rotate_left(29)
             ^ (u64::from(full) << 62)
             ^ split_key.rotate_left(7);
         // Painted before the graphs: reuses cached sprites on hover/scroll, or retires them on a new reading.
@@ -946,7 +981,7 @@ fn network_card(cards: &Cards, full: bool, graph: Graph) -> gpui::Div {
                     .gap(space::S)
                     .text_size(text::META)
                     .text_color(p().muted)
-                    .child(mark(tint))
+                    .child(widgets::mark_raw(tint))
                     .child(name.to_string()),
             )
             .child(reading(&d.value, &d.unit, full))
@@ -971,8 +1006,8 @@ fn network_card(cards: &Cards, full: bool, graph: Graph) -> gpui::Div {
                     .gap(if full { space::XL } else { space::M })
                     .w(px(240.))
                     .flex_shrink_0()
-                    .child(dir("Download", ramp::theme::DOWN, &n.down))
-                    .child(dir("Upload", ramp::theme::UP, &n.up)),
+                    .child(dir("Download", theme::network_mark(false), &n.down))
+                    .child(dir("Upload", theme::network_mark(true), &n.up)),
             )
             .child(
                 div()
@@ -1046,12 +1081,17 @@ fn main() {
     app.run(|cx: &mut App| {
         cx.on_action(|_: &Quit, cx| cx.quit());
         if cfg!(target_os = "macos") {
-            cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+            cx.bind_keys([
+                KeyBinding::new("cmd-q", Quit, None),
+                KeyBinding::new("cmd-,", Settings, None),
+            ]);
             cx.set_menus(vec![Menu {
                 name: "Holtty".into(),
                 items: vec![
                     MenuItem::action("About Holtty", About),
                     MenuItem::action("Check for Updates…", CheckForUpdates),
+                    MenuItem::separator(),
+                    MenuItem::action("Settings…", Settings),
                     MenuItem::separator(),
                     MenuItem::action("Quit Holtty", Quit),
                 ],

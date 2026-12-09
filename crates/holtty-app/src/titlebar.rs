@@ -144,7 +144,7 @@ fn linux_controls(window: &Window) -> Div {
             .items_center()
             .justify_center()
             .size(theme::CONTROL)
-            .rounded(theme::RADIUS)
+            .rounded(theme::control_radius())
             .cursor_pointer()
             .hover(move |s| {
                 if close {

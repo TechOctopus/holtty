@@ -13,14 +13,13 @@ use holtty_core::sampler::Gpu;
 use holtty_core::usage::{GPU_ABOUT, GpuUse};
 
 use super::kit::{
-    self, VIOLET, card, cell, columns, dots, empty, fg, head, headline, muted, name_cell, row,
-    small, tool_button,
+    self, VIOLET, card, cell, columns, empty, fg, head, headline, muted, name_cell, row, small,
+    tool_button,
 };
 use super::more;
 use super::processes::{about, percent};
 use crate::Dashboard;
-use crate::theme::{space, text};
-use crate::widgets::color;
+use crate::theme::{self, space, text};
 
 const SHOWN: usize = 40;
 /// Column widths after the name: usage, dots, video memory, GPU, actions.
@@ -161,8 +160,8 @@ impl Dashboard {
             .take(shown)
             .map(|(u, p)| {
                 let tone = match view.sort {
-                    Sort::Usage => ramp::at(ramp::GPU, u.usage.unwrap_or(0.0)),
-                    Sort::Memory => VIOLET,
+                    Sort::Usage => theme::ramp_color(ramp::GPU, u.usage.unwrap_or(0.0)),
+                    Sort::Memory => theme::data(VIOLET),
                 };
                 let main = columns()
                     .child(div().flex_1().min_w(px(0.)).child(name_cell(
@@ -173,12 +172,14 @@ impl Dashboard {
                     .child(
                         cell(COLS[0])
                             .text_color(match u.usage {
-                                Some(v) if v >= 1.0 => color(ramp::at(ramp::GPU, v)),
+                                Some(v) if v >= 1.0 => {
+                                    crate::widgets::color_raw(theme::ramp_color(ramp::GPU, v))
+                                }
                                 _ => muted(),
                             })
                             .child(u.usage.map_or("–".into(), percent)),
                     )
-                    .child(div().w(px(COLS[1])).flex_shrink_0().child(dots(
+                    .child(div().w(px(COLS[1])).flex_shrink_0().child(kit::dots_raw(
                         metric(u),
                         top,
                         tone,
