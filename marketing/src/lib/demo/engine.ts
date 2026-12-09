@@ -6,6 +6,7 @@
 import { hex, ramp, rampGradient, rgba, type RampName, type Rgb } from "@/lib/color";
 import type { OS } from "@/lib/platform";
 import { APPS_BLURB, CACHE_PARTS, diskCategories, GiB, KERNEL_PARTS, KiB, MEMORY_CATEGORIES, MiB, SCENARIOS, scenarioApp, SYSTEM_DATA, type DiskCategory, type Proc, type ScenarioKey, type SystemData } from "./data";
+import { createDesk } from "./desk";
 import { bar, CELL, dotMeter, drawDots, prepare, type Segment } from "./dots";
 import { FILL, GRAPH, loadCore, SAMPLE_MS, Sim } from "./sim";
 
@@ -155,6 +156,8 @@ export function mount(root: HTMLElement, initial: OS, opts: Options): Demo {
   let scSince = 0;
   let size = WIDE;
   let scale = 1;
+  /** Whether the window is up, in the Dock (or taskbar), or closed. */
+  let shown: "open" | "minimized" | "closed" = "open";
   let visible = false;
   const timers = new Set<number>();
   const later = (fn: () => void, ms: number) => {
@@ -168,6 +171,13 @@ export function mount(root: HTMLElement, initial: OS, opts: Options): Demo {
   win.tabIndex = -1;
   stage.append(win);
   root.replaceChildren(stage);
+
+  const desk = createDesk(stage, {
+    onOpen: () => restore(),
+    cpuDots: (cols, rows) => (core ? sim.graph(GRAPH.cpu, cols, rows) : new Float32Array()),
+    prey: () => (core ? liveProcs().map((p) => ({ name: p.name, mem: p.mem })) : []),
+    memory: () => (core ? { total: sys.ram, used: sim.memUsed } : { total: 16 * GiB, used: 6 * GiB }),
+  });
 
   const refs = new Map<string, HTMLElement>();
   const text = (k: string, v: string) => {
@@ -272,10 +282,16 @@ export function mount(root: HTMLElement, initial: OS, opts: Options): Demo {
 
   function titleBar(): string {
     const info = `<button class="hd-ib" data-act="about" data-tip="About Holtty" aria-label="About Holtty">${icon("info")}</button>`;
-    if (os === "mac") return `<div class="hd-bar"><div class="hd-lights" aria-hidden="true"><i></i><i></i><i></i></div><div class="hd-spacer"></div>${info}</div>`;
-    if (os === "win")
-      return `<div class="hd-bar"><div class="hd-spacer"></div>${info}<div class="hd-caps" aria-hidden="true"><span>${icon("min", true)}</span><span>${icon("max", true)}</span><span>${icon("close", true)}</span></div></div>`;
-    return `<div class="hd-bar"><div class="hd-spacer"></div>${info}<div class="hd-lcaps" aria-hidden="true"><span>${icon("min", true)}</span><span>${icon("max", true)}</span><span>${icon("close", true)}</span></div></div>`;
+    const full = document.fullscreenElement === root;
+    const maxLabel = full ? "Exit full screen" : os === "mac" ? "Enter full screen" : "Maximize";
+    if (os === "mac") {
+      // The traffic lights show their marks on hover, as macOS draws them.
+      const light = (act: string, label: string, mark: string) => `<button data-act="${act}" aria-label="${label}"><svg viewBox="0 0 12 12" aria-hidden="true">${mark}</svg></button>`;
+      return `<div class="hd-bar"><div class="hd-lights">${light("wclose", "Close", '<path d="M3.8 3.8l4.4 4.4M8.2 3.8 3.8 8.2"/>')}${light("wmin", "Minimize", '<path d="M3 6h6"/>')}${light("wmax", maxLabel, '<path d="M3.6 3.6h3.4L3.6 7z M8.4 8.4H5L8.4 5z" fill="currentColor" stroke="none"/>')}</div><div class="hd-spacer"></div>${info}</div>`;
+    }
+    const caps = (cls: string) =>
+      `<div class="${cls}"><button data-act="wmin" aria-label="Minimize">${icon("min", true)}</button><button data-act="wmax" aria-label="${maxLabel}">${icon("max", true)}</button><button data-act="wclose" aria-label="Close">${icon("close", true)}</button></div>`;
+    return `<div class="hd-bar"><div class="hd-spacer"></div>${info}${caps(os === "win" ? "hd-caps" : "hd-lcaps")}</div>`;
   }
 
   const card = (page: PageKey, label: string, inner: string, extra = "") =>
@@ -353,7 +369,8 @@ export function mount(root: HTMLElement, initial: OS, opts: Options): Demo {
 
   function build() {
     if (!core) return;
-    win.className = `hd-win hd-os-${os}${size === NARROW ? " hd-narrow" : ""}`;
+    win.className = `hd-win hd-os-${os}${size === NARROW ? " hd-narrow" : ""}${shown === "open" ? "" : " hd-off"}`;
+    desk.setOS(os, sys.font);
     win.style.setProperty("--hd-font", sys.font);
     win.style.width = `${size.w}px`;
     win.style.height = `${size.h}px`;
@@ -376,8 +393,16 @@ export function mount(root: HTMLElement, initial: OS, opts: Options): Demo {
       if (core) return build();
     }
     scale = width / size.w;
-    win.style.transform = `scale(${scale})`;
-    stage.style.height = `${size.h * scale}px`;
+    let at = "";
+    if (document.fullscreenElement === root) {
+      // Full screen: the whole window fits the screen, in its middle.
+      const height = root.clientHeight;
+      scale = Math.min(scale, height / size.h);
+      at = `translate(${(width - size.w * scale) / 2}px, ${(height - size.h * scale) / 2}px) `;
+      stage.style.height = `${height}px`;
+    } else stage.style.height = `${size.h * scale}px`;
+    rest = `${at}scale(${scale})`;
+    if (!moving) win.style.transform = rest;
     stage.style.aspectRatio = "auto";
     const body = win.querySelector<HTMLElement>(".hd-body");
     if (body) {
@@ -449,6 +474,7 @@ export function mount(root: HTMLElement, initial: OS, opts: Options): Demo {
   }
 
   function draw() {
+    if (shown !== "open") return;
     const time = performance.now() / 1000;
     for (const cv of win.querySelectorAll<HTMLCanvasElement>("canvas[data-c]")) {
       const p = prepare(cv, scale);
@@ -828,6 +854,99 @@ export function mount(root: HTMLElement, initial: OS, opts: Options): Demo {
     (back ?? win).focus({ preventScroll: true });
   }
 
+  // ---------- The window's own buttons ----------
+
+  /** The window's transform at rest; fit() keeps it, and animations return to it. */
+  let rest = "scale(1)";
+  let moving = false;
+  const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  /** Run the window from one transform to another, then call done. */
+  function glide(from: string, to: string, fade: [number, number], ms: number, done: () => void) {
+    if (calm()) return done();
+    moving = true;
+    win.classList.remove("hd-off");
+    win.style.transition = "none";
+    win.style.transform = from;
+    win.style.opacity = String(fade[0]);
+    void win.offsetWidth;
+    win.style.transition = `transform ${ms}ms cubic-bezier(0.3, 0.7, 0.2, 1), opacity ${ms}ms ease`;
+    win.style.transform = to;
+    win.style.opacity = String(fade[1]);
+    later(() => {
+      moving = false;
+      win.style.transition = "";
+      win.style.opacity = "";
+      win.style.transform = rest;
+      done();
+    }, ms + 20);
+  }
+  /** The transform that shrinks the window into the app's icon. */
+  function inIcon(): string {
+    const icon = desk.iconRect(), box = stage.getBoundingClientRect(), k = (icon.width * 0.9) / size.w;
+    const x = icon.left - box.left + icon.width / 2 - (size.w * k) / 2, y = icon.top - box.top + icon.height / 2 - (size.h * k) / 2;
+    return `translate(${x}px, ${y}px) scale(${k})`;
+  }
+  /** The transform of the window a little smaller, about its middle, for closing and opening. */
+  function shrunk(): string {
+    const w = size.w * scale, h = size.h * scale;
+    return `translate(${w * 0.03}px, ${h * 0.03}px) ${rest}`.replace(/scale\(([\d.e-]+)\)$/, (_, k) => `scale(${+k * 0.94})`);
+  }
+  async function leaveFullScreen() {
+    if (document.fullscreenElement === root) await document.exitFullscreen().catch(() => {});
+  }
+
+  function minimize() {
+    if (shown !== "open" || moving) return;
+    tip.remove();
+    leaveFullScreen().then(() => {
+      shown = "minimized";
+      desk.show("minimized");
+      glide(rest, inIcon(), [1, 0.2], 420, () => win.classList.add("hd-off"));
+    });
+  }
+  function closeWindow() {
+    if (shown !== "open" || moving) return;
+    tip.remove();
+    leaveFullScreen().then(() => {
+      shown = "closed";
+      desk.show("closed");
+      glide(rest, shrunk(), [1, 0], 220, () => {
+        win.classList.add("hd-off");
+        // A closed app opens again from the start.
+        st = { ...freshState(), check: st.check };
+        renderPage();
+        desk.focus();
+      });
+    });
+  }
+  function restore() {
+    if (shown === "open" || moving) return;
+    const was = shown;
+    shown = "open";
+    draw();
+    if (was === "closed") desk.bounce();
+    glide(was === "minimized" ? inIcon() : shrunk(), rest, [was === "minimized" ? 0.2 : 0, 1], was === "minimized" ? 380 : 240, () => {
+      desk.hide();
+      win.focus({ preventScroll: true });
+    });
+    if (calm()) {
+      win.classList.remove("hd-off");
+      desk.hide();
+    }
+  }
+  function toggleFullScreen() {
+    if (document.fullscreenElement === root) return void document.exitFullscreen().catch(() => {});
+    if (!root.requestFullscreen) return;
+    root.requestFullscreen().catch(() => {});
+  }
+  // Entering or leaving full screen changes the maximize button's words and the window's fit.
+  const onFull = () => {
+    if (!core) return fit();
+    build();
+  };
+  document.addEventListener("fullscreenchange", onFull);
+
   // ---------- Input ----------
 
   function act(a: string) {
@@ -838,6 +957,12 @@ export function mount(root: HTMLElement, initial: OS, opts: Options): Demo {
         return open(arg as PageKey);
       case "about":
         return open("about");
+      case "wclose":
+        return closeWindow();
+      case "wmin":
+        return minimize();
+      case "wmax":
+        return toggleFullScreen();
       case "close":
         return close();
       case "sort":
@@ -1074,6 +1199,8 @@ export function mount(root: HTMLElement, initial: OS, opts: Options): Demo {
       io.disconnect();
       ro.disconnect();
       document.removeEventListener("keydown", onKey);
+      document.removeEventListener("fullscreenchange", onFull);
+      desk.destroy();
       root.replaceChildren();
     },
   };

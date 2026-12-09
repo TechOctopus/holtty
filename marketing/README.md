@@ -22,6 +22,8 @@ npm run wasm      # rebuild the demo's core, src/lib/demo/holtty_web.wasm (needs
   the history, words the overview's cards and lays out their dots, as in the app. The `.wasm` is committed, so
   Vercel needs no Rust: after changing `crates/holtty-core` or `crates/holtty-web`, run `npm run wasm` and commit
   it. When the app changes what a page shows, change `src/lib/demo/data.ts` too.
+- The window's own buttons work: maximize is full screen, minimize sends it to the app's icon, and close shows
+  the desktop behind it (`src/lib/demo/desk.ts`), where "Become the leak" starts a snake game on the dot grid.
 - `src/layouts/Layout.astro` names the visitor's system on `<html data-os>` before the first paint, and CSS shows
   the matching download button. Phones get every system.
 - `src/lib/release.ts` reads the latest release from GitHub at build time for the version and the download
